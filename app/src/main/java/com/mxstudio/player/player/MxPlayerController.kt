@@ -1,6 +1,7 @@
 package com.mxstudio.player.player
 
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Base64
 import androidx.annotation.OptIn
@@ -24,7 +25,6 @@ import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.session.MediaSession
 import com.mxstudio.player.model.BufferProfile
 import com.mxstudio.player.model.DecoderMode
 import com.mxstudio.player.model.DspEngineState
@@ -66,15 +66,29 @@ class MxPlayerController(context: Context) {
     val dspEngine = DspAudioEngine()
 
     private var exoPlayer: ExoPlayer? = null
-    private var mediaSession: MediaSession? = null
     private var onEndedCallback: (() -> Unit)? = null
     private var currentDecoder: DecoderMode = DecoderMode.HW_PLUS
     private var currentBuffer: BufferProfile = BufferProfile.SMOOTH
+
+    @Volatile var onSkipNextRequested: (() -> Unit)? = null
+    @Volatile var onSkipPreviousRequested: (() -> Unit)? = null
+    @Volatile var onPlayerRecreated: ((ExoPlayer) -> Unit)? = null
 
     private val _snapshot = MutableStateFlow(PlayerPlaybackSnapshot())
     val snapshot: StateFlow<PlayerPlaybackSnapshot> = _snapshot.asStateFlow()
 
     val playerOrNull: ExoPlayer? get() = exoPlayer
+
+    companion object {
+        @Volatile
+        private var instance: MxPlayerController? = null
+
+        fun getInstance(context: Context): MxPlayerController {
+            return instance ?: synchronized(this) {
+                instance ?: MxPlayerController(context.applicationContext).also { instance = it }
+            }
+        }
+    }
 
     fun ensurePlayer(
         decoder: DecoderMode = currentDecoder,
@@ -182,7 +196,7 @@ class MxPlayerController(context: Context) {
         })
 
         exoPlayer = player
-        mediaSession = MediaSession.Builder(appContext, player).build()
+        onPlayerRecreated?.invoke(player)
 
         if (prevMedia != null) {
             player.setMediaItem(prevMedia, wasPos)
@@ -231,11 +245,19 @@ class MxPlayerController(context: Context) {
             }
         }
 
-        val metadata = MediaMetadata.Builder()
+        val resolvedArtworkUri = resolveArtworkUri(item, src)
+        val artistLabel = item.artist?.takeIf { it.isNotBlank() } ?: item.folder
+        val metadataBuilder = MediaMetadata.Builder()
             .setTitle(item.title)
-            .setArtist(item.artist ?: item.folder)
-            .setAlbumTitle(item.album ?: item.codec)
-            .build()
+            .setDisplayTitle(item.title)
+            .setSubtitle(artistLabel)
+            .setArtist(artistLabel)
+            .setAlbumTitle(item.album?.takeIf { it.isNotBlank() } ?: item.codec)
+            .setMediaType(if (item.kind == MediaKind.AUDIO) MediaMetadata.MEDIA_TYPE_MUSIC else MediaMetadata.MEDIA_TYPE_VIDEO)
+        if (resolvedArtworkUri != null) {
+            metadataBuilder.setArtworkUri(resolvedArtworkUri)
+        }
+        val metadata = metadataBuilder.build()
 
         val srcLower = src.lowercase()
         val explicitMime = when {
@@ -414,9 +436,37 @@ class MxPlayerController(context: Context) {
         return file
     }
 
+    private fun resolveArtworkUri(item: MxMediaItem, src: String): Uri? {
+        val thumb = item.thumbnailUrl?.trim()
+        if (!thumb.isNullOrBlank()) {
+            return runCatching { Uri.parse(thumb) }.getOrNull()
+        }
+        if (item.kind != MediaKind.AUDIO || (!src.startsWith("content://") && !src.startsWith("file://"))) {
+            return null
+        }
+        val cacheDir = File(appContext.cacheDir, "covers").apply { mkdirs() }
+        val artFile = File(cacheDir, "art_${item.id.hashCode()}.jpg")
+        if (artFile.exists() && artFile.length() > 0L) {
+            return Uri.fromFile(artFile)
+        }
+        return runCatching {
+            val mmr = MediaMetadataRetriever()
+            try {
+                if (src.startsWith("content://")) {
+                    mmr.setDataSource(appContext, Uri.parse(src))
+                } else {
+                    mmr.setDataSource(Uri.parse(src).path ?: src)
+                }
+                val bytes = mmr.embeddedPicture ?: return@runCatching null
+                FileOutputStream(artFile).use { it.write(bytes) }
+                Uri.fromFile(artFile)
+            } finally {
+                runCatching { mmr.release() }
+            }
+        }.getOrNull()
+    }
+
     private fun releasePlayerOnly() {
-        mediaSession?.release()
-        mediaSession = null
         exoPlayer?.release()
         exoPlayer = null
     }

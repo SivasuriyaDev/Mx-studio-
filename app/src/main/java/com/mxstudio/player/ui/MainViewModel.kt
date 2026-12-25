@@ -2,6 +2,7 @@ package com.mxstudio.player.ui
 
 import android.app.Application
 import android.app.DownloadManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -9,6 +10,9 @@ import android.os.Build
 import android.os.Environment
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
 import com.mxstudio.player.data.LibraryPersistence
 import com.mxstudio.player.data.LibraryStateUtils
 import com.mxstudio.player.data.MovieProgressRecord
@@ -55,6 +59,7 @@ import com.mxstudio.player.network.StreamExtractor
 import com.mxstudio.player.network.YouTubeStreamResult
 import com.mxstudio.player.player.MxPlayerController
 import com.mxstudio.player.player.PlayerPlaybackSnapshot
+import com.mxstudio.player.service.MediaPlaybackService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -146,11 +151,12 @@ data class MxUiState(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val persistence = LibraryPersistence(appContext)
-    val playerController = MxPlayerController(appContext)
+    val playerController = MxPlayerController.getInstance(appContext)
 
     private var storedPinHash: String = ""
     private var progressTickJob: Job? = null
     private var lastLaunchedTrailer: MovieTrailerItem? = null
+    private var mediaControllerFuture: ListenableFuture<MediaController>? = null
 
     private val _uiState = MutableStateFlow(MxUiState())
     val uiState: StateFlow<MxUiState> = _uiState.asStateFlow()
@@ -176,10 +182,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             scraperConfig = MoviesRepository.getScraperConfig(appContext)
         )
 
+        playerController.onSkipNextRequested = { skipAdjacentInQueue(true) }
+        playerController.onSkipPreviousRequested = { skipAdjacentInQueue(false) }
         playerController.applyDsp(loaded.dspState, 100)
+        ensureMediaSessionConnected()
         startProgressTicker()
         loadLiveTv(forceRefresh = false)
         loadMoviesHome(forceRefresh = false)
+    }
+
+    private fun ensureMediaSessionConnected() {
+        if (mediaControllerFuture != null) return
+        runCatching {
+            val token = SessionToken(appContext, ComponentName(appContext, MediaPlaybackService::class.java))
+            mediaControllerFuture = MediaController.Builder(appContext, token).buildAsync()
+        }
     }
 
     private fun startProgressTicker() {
@@ -347,6 +364,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
+        ensureMediaSessionConnected()
+        playerController.onSkipNextRequested = { skipAdjacentInQueue(true) }
+        playerController.onSkipPreviousRequested = { skipAdjacentInQueue(false) }
         playerController.loadMedia(
             item = req.item,
             decoder = st.settings.defaultDecoder,
@@ -1440,6 +1460,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         progressTickJob?.cancel()
         persistence.saveState(_uiState.value.persisted)
+        playerController.onSkipNextRequested = null
+        playerController.onSkipPreviousRequested = null
+        mediaControllerFuture?.let { MediaController.releaseFuture(it) }
+        mediaControllerFuture = null
+        runCatching { appContext.stopService(Intent(appContext, MediaPlaybackService::class.java)) }
         playerController.release()
     }
 }

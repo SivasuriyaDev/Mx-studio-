@@ -1,0 +1,154 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      build_variant:
+        description: 'APK build variant'
+        required: true
+        default: 'both'
+        type: choice
+        options:
+          - debug
+          - release
+          - both
+      create_release:
+        description: 'Attach APKs to a GitHub Release (manual trigger)'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: apk-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build MX Studio APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare Gradle wrapper & debug keystore
+        run: |
+          chmod +x ./gradlew
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+            echo "Decoded debug.keystore from debug.keystore.base64"
+          fi
+
+      - name: Determine app version and tasks
+        id: meta
+        run: |
+          VERSION=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION=${VERSION:-1.0.0}
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          VARIANT="${{ inputs.build_variant || 'both' }}"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            VARIANT="debug"
+          fi
+          echo "variant=$VARIANT" >> "$GITHUB_OUTPUT"
+
+          TASKS=""
+          if [ "$VARIANT" = "debug" ] || [ "$VARIANT" = "both" ]; then
+            TASKS="$TASKS assembleDebug"
+          fi
+          if [ "$VARIANT" = "release" ] || [ "$VARIANT" = "both" ]; then
+            TASKS="$TASKS assembleRelease"
+          fi
+          echo "tasks=$TASKS" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Build Android APK(s)
+        run: ./gradlew ${{ steps.meta.outputs.tasks }} --no-daemon
+
+      - name: Sign Release APK (if keystore secret is configured)
+        if: steps.meta.outputs.variant == 'release' || steps.meta.outputs.variant == 'both'
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          SIGNED_APK="app/build/outputs/apk/release/app-release.apk"
+
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -f "$UNSIGNED_APK" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > release.keystore
+            BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+            "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$UNSIGNED_APK" "app/build/outputs/apk/release/app-release-aligned.apk"
+            "$BUILD_TOOLS_DIR/apksigner" sign \
+              --ks release.keystore \
+              --ks-pass env:RELEASE_KEYSTORE_PASSWORD \
+              --ks-key-alias "$RELEASE_KEY_ALIAS" \
+              --key-pass env:RELEASE_KEY_PASSWORD \
+              --out "$SIGNED_APK" \
+              "app/build/outputs/apk/release/app-release-aligned.apk"
+            rm -f release.keystore "app/build/outputs/apk/release/app-release-aligned.apk"
+            echo "Signed release APK with repository keystore secret."
+          else
+            echo "No RELEASE_KEYSTORE_BASE64 secret configured; keeping unsigned release APK."
+          fi
+
+      - name: Collect APK outputs
+        run: |
+          mkdir -p dist-apks
+          VERSION="${{ steps.meta.outputs.version }}"
+
+          if [ -f app/build/outputs/apk/debug/app-debug.apk ]; then
+            cp app/build/outputs/apk/debug/app-debug.apk "dist-apks/MX-Studio-v${VERSION}-debug.apk"
+          fi
+
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk "dist-apks/MX-Studio-v${VERSION}-release.apk"
+          elif [ -f app/build/outputs/apk/release/app-release-unsigned.apk ]; then
+            cp app/build/outputs/apk/release/app-release-unsigned.apk "dist-apks/MX-Studio-v${VERSION}-release-unsigned.apk"
+          fi
+
+          ls -lh dist-apks
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mx-studio-apk-v${{ steps.meta.outputs.version }}
+          path: dist-apks/*.apk
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release == true)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}-build.{1}', steps.meta.outputs.version, github.run_number) }}
+          name: MX Studio v${{ steps.meta.outputs.version }}
+          generate_release_notes: true
+          files: dist-apks/*.apk

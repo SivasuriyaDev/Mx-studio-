@@ -34,6 +34,7 @@ data class ResolvedStreamResult(
 data class YouTubeStreamResult(
     val url: String,
     val title: String,
+    val audioUrl: String? = null,
     val userAgent: String? = null,
     val referer: String? = null,
     val subtitles: List<SubtitleCue> = emptyList()
@@ -453,22 +454,42 @@ object StreamExtractor {
         val cleanId = ytId.trim()
         if (!Regex("^[A-Za-z0-9_-]{11}$").matches(cleanId)) return@withContext null
 
+        val visitorData = fetchYouTubeVisitorData(cleanId)
+
+        // 0. Direct mobile watch / embed HTML ytInitialPlayerResponse check (sometimes has playable HLS/formats immediately)
+        extractFromYouTubePageHtml(cleanId)?.let { return@withContext it }
+
         data class ClientSpec(
             val name: String,
             val version: String,
             val ua: String,
             val sdk: Int?,
             val clientHeaderId: String,
-            val includeThirdParty: Boolean = false
+            val includeThirdParty: Boolean = false,
+            val clientScreen: String? = null
         )
 
         val specs = listOf(
             ClientSpec(
                 name = "ANDROID_VR",
-                version = "1.60.19",
-                ua = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                version = "1.62.27",
+                ua = "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
                 sdk = 32,
                 clientHeaderId = "28"
+            ),
+            ClientSpec(
+                name = "IOS",
+                version = "20.11.6",
+                ua = "com.google.ios.youtube/20.11.6 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                sdk = null,
+                clientHeaderId = "5"
+            ),
+            ClientSpec(
+                name = "ANDROID_TESTSUITE",
+                version = "1.9",
+                ua = "com.google.android.youtube/1.9 (Linux; U; Android 14) gzip",
+                sdk = 34,
+                clientHeaderId = "30"
             ),
             ClientSpec(
                 name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
@@ -476,21 +497,22 @@ object StreamExtractor {
                 ua = ConnectivityRepository.DESKTOP_BROWSER_UA,
                 sdk = null,
                 clientHeaderId = "85",
-                includeThirdParty = true
+                includeThirdParty = true,
+                clientScreen = "EMBED"
             ),
             ClientSpec(
-                name = "IOS",
-                version = "19.29.1",
-                ua = "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)",
+                name = "TVHTML5",
+                version = "7.20250319.10.00",
+                ua = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
                 sdk = null,
-                clientHeaderId = "5"
+                clientHeaderId = "7"
             ),
             ClientSpec(
-                name = "ANDROID",
-                version = "19.29.37",
-                ua = "com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip",
-                sdk = 34,
-                clientHeaderId = "3"
+                name = "MWEB",
+                version = "2.20250319.01.00",
+                ua = ConnectivityRepository.BROWSER_UA,
+                sdk = null,
+                clientHeaderId = "2"
             )
         )
 
@@ -502,7 +524,9 @@ object StreamExtractor {
                         put("clientVersion", spec.version)
                         put("hl", "en")
                         put("gl", "IN")
+                        if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
                         if (spec.sdk != null) put("androidSdkVersion", spec.sdk)
+                        if (spec.clientScreen != null) put("clientScreen", spec.clientScreen)
                     })
                     if (spec.includeThirdParty) {
                         put("thirdParty", JSONObject().put("embedUrl", "https://www.youtube.com/"))
@@ -514,118 +538,336 @@ object StreamExtractor {
                     put("racyCheckOk", true)
                     put("context", contextObj)
                 }
+                val reqHeaders = LinkedHashMap<String, String>().apply {
+                    put("User-Agent", spec.ua)
+                    put("X-YouTube-Client-Name", spec.clientHeaderId)
+                    put("X-YouTube-Client-Version", spec.version)
+                    put("Origin", "https://www.youtube.com")
+                    put("Referer", "https://www.youtube.com/watch?v=$cleanId")
+                    if (!visitorData.isNullOrBlank()) put("X-Goog-Visitor-Id", visitorData)
+                }
                 val resp = ConnectivityRepository.postJson(
                     "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
                     payload.toString(),
-                    mapOf(
-                        "User-Agent" to spec.ua,
-                        "X-YouTube-Client-Name" to spec.clientHeaderId,
-                        "X-YouTube-Client-Version" to spec.version,
-                        "Origin" to "https://www.youtube.com"
-                    ),
-                    7500
+                    reqHeaders,
+                    6500
                 )
                 val json = JSONObject(resp)
-                val status = json.optJSONObject("playabilityStatus")?.optString("status", "") ?: ""
-                if (status.equals("LOGIN_REQUIRED", true) || status.equals("ERROR", true)) {
-                    return@runCatching
-                }
-                val title = json.optJSONObject("videoDetails")?.optString("title", "Trailer") ?: "Trailer"
-                val streaming = json.optJSONObject("streamingData") ?: return@runCatching
-
-                val hls = streaming.optString("hlsManifestUrl", "")
-                if (hls.startsWith("http")) {
-                    val subs = extractInnertubeCaptions(json, spec.ua)
-                    return@withContext YouTubeStreamResult(hls, title, userAgent = spec.ua, referer = "https://www.youtube.com/", subtitles = subs)
-                }
-
-                val formats = streaming.optJSONArray("formats")
-                if (formats != null) {
-                    var bestUrl: String? = null
-                    var bestHeight = 0
-                    for (i in 0 until formats.length()) {
-                        val f = formats.optJSONObject(i) ?: continue
-                        val u = f.optString("url", "")
-                        val h = f.optInt("height", 360)
-                        if (u.startsWith("http") && h >= bestHeight) {
-                            bestHeight = h
-                            bestUrl = u
-                        }
-                    }
-                    if (!bestUrl.isNullOrBlank()) {
-                        val subs = extractInnertubeCaptions(json, spec.ua)
-                        return@withContext YouTubeStreamResult(bestUrl, title, userAgent = spec.ua, referer = "https://www.youtube.com/", subtitles = subs)
-                    }
-                }
+                val isWebClient = spec.name.startsWith("TVHTML5") || spec.name == "MWEB"
+                parseInnertubePlayerJson(json, spec.ua, sendWebReferer = isWebClient)?.let { return@withContext it }
             }
         }
 
-        // Fallback 1: Piped API public instances
-        val pipedHosts = listOf("https://pipedapi.kavin.rocks", "https://pipedapi.r4fo.com")
-        for (host in pipedHosts) {
-            runCatching {
-                val raw = ConnectivityRepository.getText("$host/streams/$cleanId", timeoutMs = 6000)
-                val obj = JSONObject(raw)
-                val title = obj.optString("title", "Trailer").ifBlank { "Trailer" }
-                val hls = obj.optString("hls", "")
-                if (hls.startsWith("http")) {
-                    val subs = extractPipedCaptions(obj.optJSONArray("subtitles"))
-                    return@withContext YouTubeStreamResult(hls, title, subtitles = subs)
-                }
-                val streams = obj.optJSONArray("videoStreams")
-                if (streams != null) {
-                    var bestUrl: String? = null
-                    var bestHeight = 0
-                    for (i in 0 until streams.length()) {
-                        val s = streams.optJSONObject(i) ?: continue
-                        if (s.optBoolean("videoOnly", true)) continue
-                        val u = s.optString("url", "")
-                        val h = s.optInt("height", 360)
-                        if (u.startsWith("http") && h >= bestHeight) {
-                            bestHeight = h
-                            bestUrl = u
-                        }
-                    }
-                    if (!bestUrl.isNullOrBlank()) {
-                        val subs = extractPipedCaptions(obj.optJSONArray("subtitles"))
-                        return@withContext YouTubeStreamResult(bestUrl, title, subtitles = subs)
-                    }
-                }
-            }
-        }
-
-        // Fallback 2: Invidious API public instances
-        val invHosts = listOf("https://inv.nadeko.net", "https://yewtu.be")
+        // Fallback 1: Invidious API public instances (including proxied local=true / latest_version streams that bypass YouTube login completely)
+        val invHosts = listOf(
+            "https://inv.nadeko.net",
+            "https://invidious.nerdvpn.de",
+            "https://invidious.jing.rocks",
+            "https://inv.tux.pizza",
+            "https://yewtu.be",
+            "https://invidious.privacyredirect.com"
+        )
         for (host in invHosts) {
             runCatching {
-                val raw = ConnectivityRepository.getText("$host/api/v1/videos/$cleanId", timeoutMs = 6000)
+                val raw = ConnectivityRepository.getText("$host/api/v1/videos/$cleanId?local=true", timeoutMs = 4500)
                 val obj = JSONObject(raw)
                 val title = obj.optString("title", "Trailer").ifBlank { "Trailer" }
+                val subs = extractInvidiousCaptions(host, obj.optJSONArray("captions"))
+
                 val hls = obj.optString("hlsUrl", "")
-                if (hls.startsWith("http")) {
-                    val subs = extractInvidiousCaptions(host, obj.optJSONArray("captions"))
-                    return@withContext YouTubeStreamResult(hls, title, subtitles = subs)
+                if (hls.startsWith("http") || hls.startsWith("/")) {
+                    val fullHls = if (hls.startsWith("http")) hls else "$host$hls"
+                    if (isRemotePlayable(fullHls, host)) {
+                        return@withContext YouTubeStreamResult(fullHls, title, referer = host, subtitles = subs)
+                    }
                 }
+
                 val formats = obj.optJSONArray("formatStreams")
                 if (formats != null) {
                     var bestUrl: String? = null
                     for (i in 0 until formats.length()) {
                         val s = formats.optJSONObject(i) ?: continue
-                        val u = s.optString("url", "")
-                        if (u.startsWith("http")) {
+                        val uRaw = s.optString("url", "")
+                        val u = when {
+                            uRaw.startsWith("http") -> uRaw
+                            uRaw.startsWith("/") -> "$host$uRaw"
+                            else -> ""
+                        }
+                        if (u.isNotBlank()) {
                             bestUrl = u
                             if ("720" in s.optString("qualityLabel", "")) break
                         }
                     }
-                    if (!bestUrl.isNullOrBlank()) {
-                        val subs = extractInvidiousCaptions(host, obj.optJSONArray("captions"))
-                        return@withContext YouTubeStreamResult(bestUrl, title, subtitles = subs)
+                    if (!bestUrl.isNullOrBlank() && isRemotePlayable(bestUrl, host)) {
+                        return@withContext YouTubeStreamResult(bestUrl, title, referer = host, subtitles = subs)
+                    }
+                }
+
+                val adaptive = obj.optJSONArray("adaptiveFormats")
+                if (adaptive != null) {
+                    var bestVideo: String? = null
+                    var bestVideoH = 0
+                    var bestAudio: String? = null
+                    var bestAudioBitrate = 0
+                    for (i in 0 until adaptive.length()) {
+                        val s = adaptive.optJSONObject(i) ?: continue
+                        val uRaw = s.optString("url", "")
+                        val u = when {
+                            uRaw.startsWith("http") -> uRaw
+                            uRaw.startsWith("/") -> "$host$uRaw"
+                            else -> ""
+                        }
+                        if (u.isBlank()) continue
+                        val type = s.optString("type", "").lowercase(Locale.US)
+                        if (type.contains("video/mp4")) {
+                            val h = s.optString("resolution", "").removeSuffix("p").toIntOrNull() ?: 360
+                            if (h <= 1080 && h >= bestVideoH) {
+                                bestVideoH = h
+                                bestVideo = u
+                            }
+                        } else if (type.contains("audio/mp4")) {
+                            val br = s.optString("bitrate", "0").toIntOrNull() ?: 128000
+                            if (br >= bestAudioBitrate) {
+                                bestAudioBitrate = br
+                                bestAudio = u
+                            }
+                        }
+                    }
+                    if (!bestVideo.isNullOrBlank() && !bestAudio.isNullOrBlank() && isRemotePlayable(bestVideo, host)) {
+                        return@withContext YouTubeStreamResult(bestVideo, title, audioUrl = bestAudio, referer = host, subtitles = subs)
+                    }
+                }
+
+                // Proxied direct stream via Invidious server (bypasses IP/bot sign-in blocks)
+                val proxyDirect = "$host/latest_version?id=$cleanId&itag=18&local=true"
+                if (isRemotePlayable(proxyDirect, host)) {
+                    return@withContext YouTubeStreamResult(proxyDirect, title, referer = host, subtitles = subs)
+                }
+            }
+        }
+
+        // Fallback 2: Piped API public instances
+        val pipedHosts = listOf(
+            "https://api.piped.private.coffee",
+            "https://pipedapi.kavin.rocks",
+            "https://pipedapi.adminforge.de",
+            "https://pipedapi.drgns.space",
+            "https://pipedapi.ducks.party"
+        )
+        for (host in pipedHosts) {
+            runCatching {
+                val raw = ConnectivityRepository.getText("$host/streams/$cleanId", timeoutMs = 4500)
+                val obj = JSONObject(raw)
+                val title = obj.optString("title", "Trailer").ifBlank { "Trailer" }
+                val subs = extractPipedCaptions(obj.optJSONArray("subtitles"))
+                val hls = obj.optString("hls", "")
+                if (hls.startsWith("http")) {
+                    return@withContext YouTubeStreamResult(hls, title, subtitles = subs)
+                }
+                val streams = obj.optJSONArray("videoStreams")
+                val audioStreams = obj.optJSONArray("audioStreams")
+                if (streams != null) {
+                    var bestMuxedUrl: String? = null
+                    var bestMuxedH = 0
+                    var bestDashVideo: String? = null
+                    var bestDashH = 0
+                    for (i in 0 until streams.length()) {
+                        val s = streams.optJSONObject(i) ?: continue
+                        val u = s.optString("url", "")
+                        if (!u.startsWith("http")) continue
+                        val h = s.optInt("height", 360)
+                        if (!s.optBoolean("videoOnly", true)) {
+                            if (h >= bestMuxedH) {
+                                bestMuxedH = h
+                                bestMuxedUrl = u
+                            }
+                        } else if (s.optString("mimeType", "").contains("mp4", true) && h in 360..1080 && h >= bestDashH) {
+                            bestDashH = h
+                            bestDashVideo = u
+                        }
+                    }
+                    if (!bestMuxedUrl.isNullOrBlank()) {
+                        return@withContext YouTubeStreamResult(bestMuxedUrl, title, subtitles = subs)
+                    }
+                    if (!bestDashVideo.isNullOrBlank() && audioStreams != null) {
+                        var bestAudio: String? = null
+                        var bestBr = 0
+                        for (i in 0 until audioStreams.length()) {
+                            val a = audioStreams.optJSONObject(i) ?: continue
+                            val u = a.optString("url", "")
+                            if (!u.startsWith("http")) continue
+                            if (a.optString("mimeType", "").contains("mp4", true)) {
+                                val br = a.optInt("bitrate", 128000)
+                                if (br >= bestBr) {
+                                    bestBr = br
+                                    bestAudio = u
+                                }
+                            }
+                        }
+                        if (!bestAudio.isNullOrBlank()) {
+                            return@withContext YouTubeStreamResult(bestDashVideo, title, audioUrl = bestAudio, subtitles = subs)
+                        }
                     }
                 }
             }
         }
 
         null
+    }
+
+    private fun fetchYouTubeVisitorData(cleanId: String): String? {
+        runCatching {
+            val html = ConnectivityRepository.getText(
+                "https://www.youtube.com/embed/$cleanId",
+                mapOf("User-Agent" to ConnectivityRepository.BROWSER_UA),
+                timeoutMs = 3500
+            )
+            val m = Pattern.compile("\"(?:VISITOR_DATA|visitorData)\"\\s*:\\s*\"([^\"]{10,})\"").matcher(html)
+            if (m.find()) return m.group(1)
+        }
+        return runCatching {
+            val resp = ConnectivityRepository.postJson(
+                "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false",
+                """{"context":{"client":{"clientName":"WEB","clientVersion":"2.20250319.01.00","hl":"en","gl":"IN"}}}""",
+                mapOf("User-Agent" to ConnectivityRepository.DESKTOP_BROWSER_UA),
+                3500
+            )
+            JSONObject(resp).optJSONObject("responseContext")?.optString("visitorData", "")?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    private fun extractFromYouTubePageHtml(cleanId: String): YouTubeStreamResult? {
+        return runCatching {
+            val html = ConnectivityRepository.getText(
+                "https://m.youtube.com/watch?v=$cleanId&has_verified=1",
+                mapOf(
+                    "User-Agent" to ConnectivityRepository.BROWSER_UA,
+                    "Accept-Language" to "en-US,en;q=0.9"
+                ),
+                timeoutMs = 4500
+            )
+            val marker = "ytInitialPlayerResponse"
+            val idx = html.indexOf(marker)
+            if (idx < 0) return null
+            val braceStart = html.indexOf('{', idx)
+            if (braceStart < 0) return null
+            val jsonStr = extractBalancedJson(html, braceStart) ?: return null
+            parseInnertubePlayerJson(JSONObject(jsonStr), ConnectivityRepository.BROWSER_UA)
+        }.getOrNull()
+    }
+
+    private fun extractBalancedJson(text: String, startIdx: Int): String? {
+        var depth = 0
+        var inStr = false
+        var esc = false
+        val limit = minOf(text.length, startIdx + 300_000)
+        for (i in startIdx until limit) {
+            val c = text[i]
+            if (inStr) {
+                if (esc) {
+                    esc = false
+                } else if (c == '\\') {
+                    esc = true
+                } else if (c == '"') {
+                    inStr = false
+                }
+            } else {
+                when (c) {
+                    '"' -> inStr = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) return text.substring(startIdx, i + 1)
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun isRemotePlayable(url: String, referer: String? = null): Boolean {
+        return runCatching {
+            val hdrs = if (!referer.isNullOrBlank()) mapOf("Referer" to referer) else emptyMap()
+            ConnectivityRepository.executeManualRequest(
+                method = "HEAD",
+                url = url,
+                headers = hdrs,
+                timeoutMs = 3000
+            ).use { resp ->
+                val ct = resp.header("Content-Type").orEmpty()
+                resp.code in 200..399 && !ct.contains("text/html", true)
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun parseInnertubePlayerJson(json: JSONObject, ua: String, sendWebReferer: Boolean = true): YouTubeStreamResult? {
+        val status = json.optJSONObject("playabilityStatus")?.optString("status", "") ?: ""
+        if (status.equals("LOGIN_REQUIRED", true) ||
+            status.equals("ERROR", true) ||
+            status.equals("UNPLAYABLE", true)
+        ) {
+            return null
+        }
+        val title = json.optJSONObject("videoDetails")?.optString("title", "Trailer") ?: "Trailer"
+        val streaming = json.optJSONObject("streamingData") ?: return null
+        val ref = if (sendWebReferer) "https://www.youtube.com/" else null
+
+        val hls = streaming.optString("hlsManifestUrl", "")
+        if (hls.startsWith("http")) {
+            val subs = extractInnertubeCaptions(json, ua)
+            return YouTubeStreamResult(hls, title, userAgent = ua, referer = ref, subtitles = subs)
+        }
+
+        val formats = streaming.optJSONArray("formats")
+        if (formats != null) {
+            var bestUrl: String? = null
+            var bestHeight = 0
+            for (i in 0 until formats.length()) {
+                val f = formats.optJSONObject(i) ?: continue
+                val u = f.optString("url", "")
+                val h = f.optInt("height", 360)
+                if (u.startsWith("http") && h in 1..1080 && h >= bestHeight) {
+                    bestHeight = h
+                    bestUrl = u
+                }
+            }
+            if (!bestUrl.isNullOrBlank()) {
+                val subs = extractInnertubeCaptions(json, ua)
+                return YouTubeStreamResult(bestUrl, title, userAgent = ua, referer = ref, subtitles = subs)
+            }
+        }
+
+        val adaptive = streaming.optJSONArray("adaptiveFormats")
+        if (adaptive != null) {
+            var bestVideo: String? = null
+            var bestVideoH = 0
+            var bestAudio: String? = null
+            var bestAudioBitrate = 0
+            for (i in 0 until adaptive.length()) {
+                val f = adaptive.optJSONObject(i) ?: continue
+                val u = f.optString("url", "")
+                if (!u.startsWith("http")) continue
+                val mime = f.optString("mimeType", "").lowercase(Locale.US)
+                if (mime.contains("video/mp4")) {
+                    val h = f.optInt("height", 360)
+                    if (h in 240..1080 && h >= bestVideoH) {
+                        bestVideoH = h
+                        bestVideo = u
+                    }
+                } else if (mime.contains("audio/mp4")) {
+                    val br = f.optInt("bitrate", 128000)
+                    if (br >= bestAudioBitrate) {
+                        bestAudioBitrate = br
+                        bestAudio = u
+                    }
+                }
+            }
+            if (!bestVideo.isNullOrBlank() && !bestAudio.isNullOrBlank()) {
+                val subs = extractInnertubeCaptions(json, ua)
+                return YouTubeStreamResult(bestVideo, title, audioUrl = bestAudio, userAgent = ua, referer = ref, subtitles = subs)
+            }
+        }
+        return null
     }
 
     private fun extractInnertubeCaptions(playerJson: JSONObject, ua: String): List<SubtitleCue> {
