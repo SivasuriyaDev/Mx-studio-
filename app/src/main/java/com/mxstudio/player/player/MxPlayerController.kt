@@ -113,6 +113,11 @@ class MxPlayerController(context: Context) {
         private set
     @Volatile var currentCodecLabel: String = ""
         private set
+    @Volatile var currentVolumePercent: Int = -1
+        private set
+    @Volatile var currentIsMuted: Boolean = false
+        private set
+    @Volatile private var lastDspState: DspEngineState = DspEngineState()
 
     private val _snapshot = MutableStateFlow(PlayerPlaybackSnapshot())
     val snapshot: StateFlow<PlayerPlaybackSnapshot> = _snapshot.asStateFlow()
@@ -236,6 +241,7 @@ class MxPlayerController(context: Context) {
 
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 dspEngine.attachToSession(audioSessionId)
+                dspEngine.applyState(lastDspState, readEffectiveVolumePercent())
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -447,10 +453,12 @@ class MxPlayerController(context: Context) {
         }
 
         player.setMediaSource(mediaSource, startMs)
+        player.volume = if (currentIsMuted || currentVolumePercent == 0) 0f else 1f
         player.prepare()
         player.playWhenReady = true
         if (player.audioSessionId > 0) {
             dspEngine.attachToSession(player.audioSessionId)
+            dspEngine.applyState(lastDspState, readEffectiveVolumePercent())
         }
         syncSnapshot()
         onNotificationStateChanged?.invoke()
@@ -502,14 +510,41 @@ class MxPlayerController(context: Context) {
         syncSnapshot()
     }
 
-    fun setVolumePercent(volumePercent: Int, muted: Boolean, dspState: DspEngineState) {
-        val p = exoPlayer ?: return
-        val cap = if (muted || volumePercent <= 0) 0f else (volumePercent.coerceIn(0, 100) / 100f)
-        p.volume = cap
-        dspEngine.applyState(dspState, if (muted) 0 else volumePercent)
+    fun readCurrentSystemVolumePercent(): Int {
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return 70
+        val maxSys = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val curSys = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC).coerceIn(0, maxSys)
+        return ((curSys.toFloat() / maxSys.toFloat()) * 100f).toInt().coerceIn(0, 100)
     }
 
-    fun applyDsp(dspState: DspEngineState, volumePercent: Int) {
+    fun readEffectiveVolumePercent(): Int {
+        if (currentIsMuted) return 0
+        val cached = currentVolumePercent
+        return if (cached in 0..200) cached else readCurrentSystemVolumePercent()
+    }
+
+    fun updateUserVolume(volumePercent: Int, muted: Boolean) {
+        val safePercent = volumePercent.coerceIn(0, 200)
+        currentVolumePercent = safePercent
+        currentIsMuted = muted
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+        if (am != null) {
+            val maxSys = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val targetSys = if (muted || safePercent <= 0) 0 else ((safePercent.coerceIn(0, 100) / 100f) * maxSys).toInt().coerceIn(0, maxSys)
+            runCatching { am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, targetSys, 0) }
+        }
+        // Keep player gain binary (muted vs 1.0f) so we never double-attenuate against STREAM_MUSIC
+        exoPlayer?.volume = if (muted || safePercent <= 0) 0f else 1f
+        dspEngine.applyState(lastDspState, if (muted) 0 else safePercent)
+    }
+
+    fun setVolumePercent(volumePercent: Int, muted: Boolean, dspState: DspEngineState) {
+        lastDspState = dspState
+        updateUserVolume(volumePercent, muted)
+    }
+
+    fun applyDsp(dspState: DspEngineState, volumePercent: Int = readEffectiveVolumePercent()) {
+        lastDspState = dspState
         dspEngine.applyState(dspState, volumePercent)
     }
 

@@ -235,7 +235,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             shuffleEnabled = loaded.shuffleEnabled,
             repeatMode = loaded.repeatMode
         )
-        playerController.applyDsp(loaded.dspState, 100)
+        playerController.applyDsp(loaded.dspState, playerController.readEffectiveVolumePercent())
         ensureMediaSessionConnected()
         startProgressTicker()
         // Auto-detect all accessible videos & songs (persisted folders, MediaStore, and app storage) silently on launch
@@ -491,7 +491,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             resumeSec = startSec,
             onEnded = { handlePlaybackEnded() }
         )
-        playerController.applyDsp(st.dspState, 100)
+        playerController.applyDsp(st.dspState, playerController.readEffectiveVolumePercent())
     }
 
     private fun handlePlaybackEnded() {
@@ -1031,7 +1031,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateDspState(next: DspEngineState) {
         updatePersisted { it.copy(dspState = next) }
-        playerController.applyDsp(next, 100)
+        playerController.applyDsp(next, playerController.readEffectiveVolumePercent())
     }
 
     fun toggleTestSignal(type: TestSignalType) {

@@ -246,8 +246,8 @@ fun PlayerScreen(
     var panX by remember(item.id) { mutableFloatStateOf(0f) }
     var panY by remember(item.id) { mutableFloatStateOf(0f) }
     var isMirrored by remember { mutableStateOf(false) }
-    var volumePercent by remember { mutableIntStateOf(100) }
-    var isMuted by remember { mutableStateOf(false) }
+    var volumePercent by remember { mutableIntStateOf(controller.readEffectiveVolumePercent()) }
+    var isMuted by remember { mutableStateOf(controller.currentIsMuted) }
     var brightness by remember(item.id) {
         mutableFloatStateOf(readInitialBrightness(context, initialBrightness))
     }
@@ -351,13 +351,11 @@ fun PlayerScreen(
         }
     }
 
-    // Apply system media volume alongside DSP loudness enhancer
-    LaunchedEffect(volumePercent, isMuted) {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        if (am != null) {
-            val maxSys = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-            val targetSys = if (isMuted || volumePercent <= 0) 0 else ((volumePercent.coerceIn(0, 100) / 100f) * maxSys).roundToInt()
-            runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, targetSys, 0) }
+    // Keep UI volume in sync with hardware buttons when opening the volume sheet (never force-reset system volume!)
+    LaunchedEffect(activeSheet) {
+        if (activeSheet == PlayerSheetType.VOLUME && !isMuted && volumePercent <= 100) {
+            val sysPct = controller.readCurrentSystemVolumePercent()
+            volumePercent = sysPct
         }
     }
 
@@ -742,9 +740,11 @@ fun PlayerScreen(
                                     "volume" -> {
                                         val maxVol = if (currentDecoder == DecoderMode.HW) 100f else 200f
                                         startVal = (startVal - (dragAmount.y / (vh * 0.62f)) * maxVol).coerceIn(0f, maxVol)
-                                        volumePercent = startVal.roundToInt()
-                                        isMuted = volumePercent == 0
-                                        gestureHudText = if (volumePercent > 100) "Boost Volume $volumePercent%" else "Volume $volumePercent%"
+                                        val nextVol = startVal.roundToInt()
+                                        volumePercent = nextVol
+                                        isMuted = nextVol == 0
+                                        controller.updateUserVolume(nextVol, isMuted)
+                                        gestureHudText = if (nextVol > 100) "Boost Volume $nextVol%" else "Volume $nextVol%"
                                     }
                                     "seek" -> {
                                         val durSec = (currentDurMs / 1000f).coerceAtLeast(30f)
@@ -1722,8 +1722,13 @@ fun PlayerScreen(
                     onChangeVolume = { next ->
                         volumePercent = next
                         isMuted = next == 0
+                        controller.updateUserVolume(next, isMuted)
                     },
-                    onToggleMute = { isMuted = !isMuted }
+                    onToggleMute = {
+                        val nextMuted = !isMuted
+                        isMuted = nextMuted
+                        controller.updateUserVolume(volumePercent, nextMuted)
+                    }
                 )
 
                 PlayerSheetType.VIDEO_FIT -> {
