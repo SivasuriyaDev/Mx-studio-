@@ -149,6 +149,14 @@ fun MovieDetailScreen(
             uiState.movieStreams
         }
         baseList.filter { st ->
+            val dLow = st.directUrl?.lowercase().orEmpty()
+            val pLow = st.pendingResolveUrl?.lowercase().orEmpty()
+            val isDirectOk = !st.isTorrentFile && (
+                (dLow.isNotBlank() && !dLow.startsWith("magnet:") && ".torrent" !in dLow &&
+                    "attachment.php" !in dLow && "applications/core/interface/file" !in dLow) ||
+                    (pLow.isNotBlank() && !pLow.startsWith("magnet:") && ".torrent" !in pLow &&
+                        "attachment.php" !in pLow && "applications/core/interface/file" !in pLow)
+                )
             val qOk = qualityFilter == "All" || st.qualityLabel.contains(qualityFilter, true)
             val lOk = !tamilOnlyFilter || st.isTamilOrDual || st.isPureTamil
             val sOk = if (movie.isSeries && (uiState.selectedEpisodeId == null || selectedEp?.season != selectedSeason) &&
@@ -156,7 +164,7 @@ fun MovieDetailScreen(
             ) {
                 st.season == selectedSeason
             } else true
-            qOk && lOk && sOk
+            isDirectOk && qOk && lOk && sOk
         }
     }
 
@@ -409,8 +417,6 @@ fun MovieDetailScreen(
                         ?: filteredStreams.firstOrNull { isDirectHostStream(it) }
                         ?: uiState.movieStreams.firstOrNull { isDirectInstantStream(it) }
                         ?: uiState.movieStreams.firstOrNull { isDirectHostStream(it) }
-                        ?: filteredStreams.firstOrNull()
-                        ?: uiState.movieStreams.firstOrNull()
                     val primaryIsDirect = primaryStream != null &&
                         (isDirectInstantStream(primaryStream) || isDirectHostStream(primaryStream))
                     val primaryDlState = primaryStream?.let { uiState.activeDownloads[it.id] }
@@ -447,12 +453,11 @@ fun MovieDetailScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     if (primaryStream != null) {
-                                        val prefix = if (primaryIsDirect) "Watch Direct" else "Stream Torrent"
-                                        "$prefix (${primaryStream.qualityLabel} · ${primaryStream.audioLabel})"
+                                        "Watch Direct (${primaryStream.qualityLabel} · ${primaryStream.audioLabel})"
                                     } else if (uiState.movieDetailLoading) {
-                                        "Scanning Mirrors & Streams..."
+                                        "Scanning Direct Streams..."
                                     } else {
-                                        "No Streams Found"
+                                        "No Direct Streams Found"
                                     },
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
@@ -910,7 +915,7 @@ fun MovieDetailScreen(
                 val badgeText = stream.attachmentTag ?: when {
                     isDirectInstant -> "Direct Stream"
                     isDirectHost -> "Direct Host"
-                    else -> "In-App Torrent"
+                    else -> "Stream"
                 }
                 val epTag = remember(stream.season, stream.episode, stream.episodeEnd) {
                     val s = stream.season

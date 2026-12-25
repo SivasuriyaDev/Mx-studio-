@@ -652,45 +652,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showToast("Enter a valid http(s)://, magnet:, or .torrent URL")
             return
         }
-        _uiState.update { it.copy(showStreamUrlDialog = false) }
         if (isTorrentLink) {
-            val cleanTitle = customTitle?.takeIf { it.isNotBlank() }
-                ?: trimmed.substringAfterLast('/').substringBefore('?').takeIf {
-                    !trimmed.startsWith("magnet:", true) && !isRawInfoHash && it.isNotBlank()
-                }
-                ?: "Torrent Stream"
-            updatePersisted { st ->
-                st.copy(savedStreamUrls = (listOf(trimmed) + st.savedStreamUrls).distinct().take(12))
-            }
-            val normalizedMagnet = if (trimmed.startsWith("magnet:", true) || isRawInfoHash) {
-                TorrentStreamEngine.normalizeMagnetOrHash(trimmed, cleanTitle)
-            } else null
-            val syntheticStream = MovieStreamOption(
-                id = "torrent-url-${Integer.toHexString(trimmed.hashCode())}",
-                title = cleanTitle,
-                displayTitle = cleanTitle,
-                providerName = "In-App Torrent",
-                sourceAddon = "Torrent URL",
-                qualityLabel = "Auto",
-                audioLabel = "Original",
-                magnetUri = normalizedMagnet,
-                pendingResolveUrl = if (trimmed.startsWith("http", true)) trimmed else null,
-                infoHash = when {
-                    isRawInfoHash -> trimmed.lowercase(Locale.US)
-                    trimmed.startsWith("magnet:", true) -> TorrentStreamEngine.extractInfoHashFromMagnet(trimmed)
-                    else -> null
-                },
-                isTorrentFile = true
-            )
-            startInAppTorrentStream(
-                movie = null,
-                stream = syntheticStream,
-                allCandidates = listOf(syntheticStream),
-                episodeCode = null,
-                displayTitleOverride = cleanTitle
-            )
+            showToast("Torrent and magnet links are disabled")
             return
         }
+        _uiState.update { it.copy(showStreamUrlDialog = false) }
         viewModelScope.launch {
             val isWebOrYt = trimmed.contains("youtube.com", true) || trimmed.contains("youtu.be", true)
             val ytResult = if (isWebOrYt) StreamExtractor.extractWebOrYouTubeStream(trimmed) else null
@@ -1316,27 +1282,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     trailerPrefetchDeferred = deferred
                 }
             }
-            val streams = if (movie.isSeries) {
+            val rawStreams = if (movie.isSeries) {
                 val epResult = MoviesRepository.getSeriesEpisodes(movie, appContext)
+                val cleanEpStreams = epResult.allStreams.filter { !isTorrentStream(it) }
+                val cleanEpisodes = epResult.episodes.map { ep ->
+                    val filteredEpStreams = ep.streams.filter { !isTorrentStream(it) }
+                    val top = filteredEpStreams.firstOrNull()
+                    ep.copy(
+                        stream = top ?: ep.stream,
+                        streams = filteredEpStreams,
+                        linkCount = filteredEpStreams.size,
+                        hasDirectStream = filteredEpStreams.isNotEmpty(),
+                        hasTorrent = false
+                    )
+                }
+                val cleanSeasonDetails = epResult.seasonInfos.map { info ->
+                    val epsInSeason = cleanEpisodes.filter { it.season == info.season }
+                    info.copy(readyLinksCount = epsInSeason.count { it.linkCount > 0 })
+                }
                 _uiState.update {
                     it.copy(
                         movieSeasons = epResult.seasonNumbers,
-                        movieSeasonDetails = epResult.seasonInfos,
-                        movieEpisodes = epResult.episodes,
-                        movieStreams = epResult.allStreams
+                        movieSeasonDetails = cleanSeasonDetails,
+                        movieEpisodes = cleanEpisodes,
+                        movieStreams = cleanEpStreams
                     )
                 }
-                if (epResult.allStreams.isNotEmpty()) {
-                    epResult.allStreams
+                if (cleanEpStreams.isNotEmpty()) {
+                    cleanEpStreams
                 } else {
-                    val firstEp = epResult.episodes.firstOrNull()
+                    val firstEp = cleanEpisodes.firstOrNull()
                     MoviesRepository.getStreams(appContext, movie, firstEp?.season ?: 1, firstEp?.episode ?: 1)
+                        .filter { !isTorrentStream(it) }
                 }
             } else {
                 MoviesRepository.getStreams(appContext, movie, 0, 0)
+                    .filter { !isTorrentStream(it) }
             }
             trailersDeferred.join()
-            _uiState.update { it.copy(movieStreams = streams, movieDetailLoading = false) }
+            _uiState.update { it.copy(movieStreams = rawStreams, movieDetailLoading = false) }
         }
     }
 
@@ -1457,13 +1441,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadAndPlayEpisode(movie: MovieCatalogItem, ep: SeriesEpisodeOption, autoPlay: Boolean = true) {
         viewModelScope.launch {
-            val epHasRealLink = !ep.stream.directUrl.isNullOrBlank() ||
-                !ep.stream.pendingResolveUrl.isNullOrBlank() ||
-                !ep.stream.infoHash.isNullOrBlank() ||
-                !ep.stream.magnetUri.isNullOrBlank() ||
-                !ep.stream.fallbackOpenUrl.isNullOrBlank()
+            val epHasRealLink = !ep.stream.isTorrentFile && (
+                (!ep.stream.directUrl.isNullOrBlank() && !isTorrentUrl(ep.stream.directUrl)) ||
+                    (!ep.stream.pendingResolveUrl.isNullOrBlank() && !isTorrentUrl(ep.stream.pendingResolveUrl))
+                )
 
-            val cachedEpStreams = ep.streams.ifEmpty {
+            val cachedEpStreams = ep.streams.filter { !isTorrentStream(it) }.ifEmpty {
                 if (epHasRealLink) listOf(ep.stream) else emptyList()
             }
 
@@ -1480,9 +1463,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 cachedEpStreams
             } else {
                 val fetched = MoviesRepository.getStreams(appContext, movie, ep.season, ep.episode)
+                    .filter { !isTorrentStream(it) }
                 val seen = HashSet<String>()
                 (cachedEpStreams + fetched).filter { s ->
-                    seen.add("${s.directUrl}|${s.pendingResolveUrl}|${s.infoHash}|${s.magnetUri}|${s.title}")
+                    seen.add("${s.directUrl}|${s.pendingResolveUrl}|${s.title}")
                 }
             }
 
@@ -1498,8 +1482,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 qualityLabel = top.qualityLabel,
                                 audioLabel = top.audioLabel,
                                 sizeLabel = top.sizeLabel ?: cur.sizeLabel,
-                                hasDirectStream = merged.any { !it.isTorrentFile && !isTorrentUrl(it.directUrl) && !isTorrentUrl(it.pendingResolveUrl) },
-                                hasTorrent = merged.any { isTorrentStream(it) }
+                                hasDirectStream = merged.isNotEmpty(),
+                                hasTorrent = false
                             )
                         } else cur
                     }
@@ -1521,8 +1505,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     !it.isTorrentFile && !it.directUrl.isNullOrBlank() && !isTorrentUrl(it.directUrl)
                 } ?: merged.firstOrNull {
                     !it.isTorrentFile && !it.pendingResolveUrl.isNullOrBlank() && !isTorrentUrl(it.pendingResolveUrl)
-                } ?: merged.firstOrNull {
-                    isTorrentStream(it) || !it.fallbackOpenUrl.isNullOrBlank()
                 }
                 if (playable != null) {
                     val sPad = ep.season.toString().padStart(2, '0')
@@ -1558,7 +1540,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (isTorrentStream(stream)) {
-            showToast("Tap Play to stream this torrent in-app")
+            showToast("Torrent links are disabled")
             return
         }
         downloadResolveJobs.remove(stream.id)?.cancel()
@@ -1577,8 +1559,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val toResolve = stream.pendingResolveUrl ?: stream.directUrl ?: stream.fallbackOpenUrl
                 if (!toResolve.isNullOrBlank()) {
                     if (isTorrentUrl(toResolve)) {
-                        downloadManager.markFailed(stream.id, baseTitle, "Torrent link — tap Play to stream in-app")
-                        showToast("Tap Play to stream this torrent in-app")
+                        downloadManager.markFailed(stream.id, baseTitle, "Torrent links are disabled")
+                        showToast("Torrent links are disabled")
                         return@launch
                     }
                     val res = StreamExtractor.resolveDirectLink(toResolve, stream.referer)
@@ -1920,7 +1902,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         displayTitleOverride: String? = null
     ) {
         if (isTorrentStream(stream)) {
-            startInAppTorrentStream(movie, stream, allCandidates, episodeCode, displayTitleOverride)
+            showToast("Torrent links are disabled — use direct streams")
             return
         }
         cancelTorrentStream()
@@ -1939,7 +1921,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (!toResolve.isNullOrBlank()) {
                     if (isTorrentUrl(toResolve)) {
                         _uiState.update { it.copy(resolvingStreamId = null) }
-                        startInAppTorrentStream(movie, stream, allCandidates, episodeCode, displayTitleOverride)
+                        showToast("Torrent links are disabled — use direct streams")
                         return@launch
                     }
                     val res = StreamExtractor.resolveDirectLink(toResolve, stream.referer)

@@ -207,272 +207,273 @@ fun MusicScreen(
             .fillMaxSize()
             .background(MxCanvas)
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // OTT Studio Header
-            if (selectedMusicFolder != null) {
-                MxStudioHeader(
-                    title = selectedMusicFolder.orEmpty(),
-                    subtitlePrefix = "${visibleTracks.size} tracks",
-                    subtitleHighlight = "Music Folder",
-                    onBack = { selectedMusicFolder = null }
-                )
-            } else {
-                MxStudioHeader(
-                    title = "Music",
-                    subtitlePrefix = "${audioFolders.size} folders  ·  ${filteredTracks.size} tracks",
-                    subtitleHighlight = "Device Storage"
-                )
-            }
+        val showFolderCards = !showHiddenDrawer &&
+            selectedMusicFolder == null &&
+            filterMode == MusicFilterMode.ALL_FOLDERS
+        val queueIds = remember(visibleTracks) { visibleTracks.map { it.id } }
 
-            Spacer(Modifier.height(6.dp))
-
-            // Pill Search Bar
-            MxPillSearchBar(
-                query = searchQuery,
-                placeholder = "Search folders, videos, audio codecs...",
-                onQueryChange = { searchQuery = it },
-                testTag = "music_search_input"
-            )
-
-            Spacer(Modifier.height(10.dp))
-
-            // Sort + Segmented Grid/List + DSP Row
-            MxSortLayoutDspBar(
-                sortLabel = if (sortField == SortField.DATE) "Recent" else sortField.label,
-                isGridView = isGridView,
-                onSortClick = { sortMenuOpen = true },
-                onSelectGrid = { isGridView = it },
-                onOpenDsp = onOpenAudioStudio,
-                sortMenuContent = {
-                    DropdownMenu(
-                        expanded = sortMenuOpen,
-                        onDismissRequest = { sortMenuOpen = false },
-                        containerColor = MxSurface2
-                    ) {
-                        SortField.entries.forEach { field ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        "${if (field == SortField.DATE) "Recent" else field.label} ${if (sortField == field) (if (sortAsc) "↑" else "↓") else ""}",
-                                        color = if (sortField == field) MusicMintNeon else MxTextPrimary
-                                    )
-                                },
-                                onClick = {
-                                    if (sortField == field) sortAsc = !sortAsc else {
-                                        sortField = field
-                                        sortAsc = false
-                                    }
-                                    sortMenuOpen = false
-                                }
-                            )
-                        }
-                    }
-                }
-            )
-
-            Spacer(Modifier.height(10.dp))
-
-            // Filter Chips Row (All, Favorites, Playlists, Tracks)
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                item {
-                    MxCountFilterChip(
-                        label = "All",
-                        count = filteredTracks.size,
-                        selected = !showHiddenDrawer && filterMode == MusicFilterMode.ALL_FOLDERS && selectedMusicFolder == null,
-                        onClick = {
-                            showHiddenDrawer = false
-                            selectedMusicFolder = null
-                            selectedPlaylistId = null
-                            filterMode = MusicFilterMode.ALL_FOLDERS
-                        },
-                        testTag = "music_chip_all"
-                    )
-                }
-                item {
-                    MxCountFilterChip(
-                        label = "Favorites",
-                        count = favTracks.size,
-                        selected = !showHiddenDrawer && filterMode == MusicFilterMode.FAVORITES,
-                        onClick = {
-                            showHiddenDrawer = false
-                            selectedMusicFolder = null
-                            selectedPlaylistId = null
-                            filterMode = MusicFilterMode.FAVORITES
-                        },
-                        leadingIcon = Icons.Filled.Star,
-                        leadingIconTint = MxAmberLight,
-                        testTag = "music_chip_favorites"
-                    )
-                }
-                items(uiState.persisted.playlists, key = { it.id }) { pl ->
-                    MxCountFilterChip(
-                        label = pl.name,
-                        count = null,
-                        selected = !showHiddenDrawer && filterMode == MusicFilterMode.PLAYLIST && selectedPlaylistId == pl.id,
-                        onClick = {
-                            showHiddenDrawer = false
-                            selectedMusicFolder = null
-                            selectedPlaylistId = pl.id
-                            filterMode = MusicFilterMode.PLAYLIST
-                        },
-                        leadingIcon = Icons.AutoMirrored.Filled.QueueMusic,
-                        leadingIconTint = MxTextPrimary,
-                        testTag = "music_chip_pl_${pl.id}"
-                    )
-                }
-                item {
-                    MxCountFilterChip(
-                        label = "Tracks",
-                        count = filteredTracks.size,
-                        selected = !showHiddenDrawer && filterMode == MusicFilterMode.TRACKS,
-                        onClick = {
-                            showHiddenDrawer = false
-                            selectedMusicFolder = null
-                            selectedPlaylistId = null
-                            filterMode = MusicFilterMode.TRACKS
-                        },
-                        testTag = "music_chip_tracks"
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            // Rounded Utility Bar: Hide <30s & Voice Notes + Hidden (N)
-            Surface(
-                color = MxSurface1,
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, MxBorder),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(8.dp)
-                ) {
-                    val hideActive = uiState.persisted.hideShortAudio
-                    Surface(
-                        color = if (hideActive) Color(0xFF06261E) else MxSurface2,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (hideActive) MusicMintNeon.copy(alpha = 0.55f) else MxBorderStrong
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clickable(onClick = onToggleHideShortAudio)
-                            .testTag("hide_short_audio_pill")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.VisibilityOff,
-                                contentDescription = null,
-                                tint = if (hideActive) Color(0xFF6EE7B7) else MxTextSecondary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Hide <30s & Voice Notes",
-                                color = if (hideActive) Color(0xFF6EE7B7) else MxTextSecondary,
-                                fontFamily = ManropeFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+        LazyColumn(
+            contentPadding = PaddingValues(bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            item(key = "music_header_block") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // OTT Studio Header
+                    if (selectedMusicFolder != null) {
+                        MxStudioHeader(
+                            title = selectedMusicFolder.orEmpty(),
+                            subtitlePrefix = "${visibleTracks.size} tracks",
+                            subtitleHighlight = "Music Folder",
+                            onBack = { selectedMusicFolder = null }
+                        )
+                    } else {
+                        MxStudioHeader(
+                            title = "Music",
+                            subtitlePrefix = "${audioFolders.size} folders  ·  ${filteredTracks.size} tracks",
+                            subtitleHighlight = "Device Storage"
+                        )
                     }
 
-                    Surface(
-                        color = if (showHiddenDrawer) MxAmber.copy(alpha = 0.16f) else MxSurface2,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (showHiddenDrawer) MxAmberLight.copy(alpha = 0.55f) else MxBorderStrong
-                        ),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clickable { showHiddenDrawer = !showHiddenDrawer }
-                            .testTag("hidden_audio_pill")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (showHiddenDrawer) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                contentDescription = null,
-                                tint = if (showHiddenDrawer) MxAmberLight else MxTextPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Hidden ($hiddenCount)",
-                                color = if (showHiddenDrawer) MxAmberLight else MxTextPrimary,
-                                fontFamily = ManropeFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-            }
+                    Spacer(Modifier.height(6.dp))
 
-            Spacer(Modifier.height(10.dp))
+                    // Pill Search Bar
+                    MxPillSearchBar(
+                        query = searchQuery,
+                        placeholder = "Search music folders, songs, codecs...",
+                        onQueryChange = { searchQuery = it },
+                        testTag = "music_search_input"
+                    )
 
-            // Main Content
-            val showFolderCards = !showHiddenDrawer &&
-                selectedMusicFolder == null &&
-                filterMode == MusicFilterMode.ALL_FOLDERS
+                    Spacer(Modifier.height(10.dp))
 
-            if (showFolderCards) {
-                if (audioFolders.isEmpty()) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("No music folders found", color = MxTextMuted)
-                    }
-                } else if (isGridView) {
-                    val pairs = audioFolders.chunked(2)
-                    LazyColumn(
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(pairs, key = { row -> row.joinToString("-") { it.name } }) { rowItems ->
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.fillMaxWidth()
+                    // Sort + Segmented Grid/List + DSP Row
+                    MxSortLayoutDspBar(
+                        sortLabel = if (sortField == SortField.DATE) "Recent" else sortField.label,
+                        isGridView = isGridView,
+                        onSortClick = { sortMenuOpen = true },
+                        onSelectGrid = { isGridView = it },
+                        onOpenDsp = onOpenAudioStudio,
+                        sortMenuContent = {
+                            DropdownMenu(
+                                expanded = sortMenuOpen,
+                                onDismissRequest = { sortMenuOpen = false },
+                                containerColor = MxSurface2
                             ) {
-                                rowItems.forEach { fg ->
-                                    MusicFolderGridTile(
-                                        group = fg,
-                                        onClick = { selectedMusicFolder = fg.name },
-                                        modifier = Modifier.weight(1f)
+                                SortField.entries.forEach { field ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                "${if (field == SortField.DATE) "Recent" else field.label} ${if (sortField == field) (if (sortAsc) "↑" else "↓") else ""}",
+                                                color = if (sortField == field) MusicMintNeon else MxTextPrimary
+                                            )
+                                        },
+                                        onClick = {
+                                            if (sortField == field) sortAsc = !sortAsc else {
+                                                sortField = field
+                                                sortAsc = false
+                                            }
+                                            sortMenuOpen = false
+                                        }
                                     )
                                 }
-                                if (rowItems.size == 1) {
-                                    Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // Filter Chips Row (All, Favorites, Playlists, Tracks)
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        item {
+                            MxCountFilterChip(
+                                label = "All",
+                                count = filteredTracks.size,
+                                selected = !showHiddenDrawer && filterMode == MusicFilterMode.ALL_FOLDERS && selectedMusicFolder == null,
+                                onClick = {
+                                    showHiddenDrawer = false
+                                    selectedMusicFolder = null
+                                    selectedPlaylistId = null
+                                    filterMode = MusicFilterMode.ALL_FOLDERS
+                                },
+                                testTag = "music_chip_all"
+                            )
+                        }
+                        item {
+                            MxCountFilterChip(
+                                label = "Favorites",
+                                count = favTracks.size,
+                                selected = !showHiddenDrawer && filterMode == MusicFilterMode.FAVORITES,
+                                onClick = {
+                                    showHiddenDrawer = false
+                                    selectedMusicFolder = null
+                                    selectedPlaylistId = null
+                                    filterMode = MusicFilterMode.FAVORITES
+                                },
+                                leadingIcon = Icons.Filled.Star,
+                                leadingIconTint = MxAmberLight,
+                                testTag = "music_chip_favorites"
+                            )
+                        }
+                        items(uiState.persisted.playlists, key = { it.id }) { pl ->
+                            MxCountFilterChip(
+                                label = pl.name,
+                                count = null,
+                                selected = !showHiddenDrawer && filterMode == MusicFilterMode.PLAYLIST && selectedPlaylistId == pl.id,
+                                onClick = {
+                                    showHiddenDrawer = false
+                                    selectedMusicFolder = null
+                                    selectedPlaylistId = pl.id
+                                    filterMode = MusicFilterMode.PLAYLIST
+                                },
+                                leadingIcon = Icons.AutoMirrored.Filled.QueueMusic,
+                                leadingIconTint = MxTextPrimary,
+                                testTag = "music_chip_pl_${pl.id}"
+                            )
+                        }
+                        item {
+                            MxCountFilterChip(
+                                label = "Tracks",
+                                count = filteredTracks.size,
+                                selected = !showHiddenDrawer && filterMode == MusicFilterMode.TRACKS,
+                                onClick = {
+                                    showHiddenDrawer = false
+                                    selectedMusicFolder = null
+                                    selectedPlaylistId = null
+                                    filterMode = MusicFilterMode.TRACKS
+                                },
+                                testTag = "music_chip_tracks"
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // Rounded Utility Bar: Hide <30s & Voice Notes + Hidden (N)
+                    Surface(
+                        color = MxSurface1,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, MxBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(8.dp)
+                        ) {
+                            val hideActive = uiState.persisted.hideShortAudio
+                            Surface(
+                                color = if (hideActive) Color(0xFF06261E) else MxSurface2,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (hideActive) MusicMintNeon.copy(alpha = 0.55f) else MxBorderStrong
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clickable(onClick = onToggleHideShortAudio)
+                                    .testTag("hide_short_audio_pill")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.VisibilityOff,
+                                        contentDescription = null,
+                                        tint = if (hideActive) Color(0xFF6EE7B7) else MxTextSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Hide <30s & Voice Notes",
+                                        color = if (hideActive) Color(0xFF6EE7B7) else MxTextSecondary,
+                                        fontFamily = ManropeFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                color = if (showHiddenDrawer) MxAmber.copy(alpha = 0.16f) else MxSurface2,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (showHiddenDrawer) MxAmberLight.copy(alpha = 0.55f) else MxBorderStrong
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clickable { showHiddenDrawer = !showHiddenDrawer }
+                                    .testTag("hidden_audio_pill")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (showHiddenDrawer) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                        contentDescription = null,
+                                        tint = if (showHiddenDrawer) MxAmberLight else MxTextPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Hidden ($hiddenCount)",
+                                        color = if (showHiddenDrawer) MxAmberLight else MxTextPrimary,
+                                        fontFamily = ManropeFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp,
+                                        maxLines = 1
+                                    )
                                 }
                             }
                         }
                     }
+                }
+            }
+
+            if (showFolderCards) {
+                if (audioFolders.isEmpty()) {
+                    item(key = "music_folders_empty") {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("No music folders found", color = MxTextMuted)
+                        }
+                    }
+                } else if (isGridView) {
+                    val pairs = audioFolders.chunked(2)
+                    items(pairs, key = { row -> row.joinToString("-") { it.name } }) { rowItems ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                        ) {
+                            rowItems.forEach { fg ->
+                                MusicFolderGridTile(
+                                    group = fg,
+                                    onClick = { selectedMusicFolder = fg.name },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (rowItems.size == 1) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
                 } else {
-                    LazyColumn(
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(audioFolders, key = { it.name }) { fg ->
+                    items(audioFolders, key = { it.name }) { fg ->
+                        Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                             MusicFolderCard(
                                 group = fg,
                                 onClick = { selectedMusicFolder = fg.name },
@@ -482,20 +483,20 @@ fun MusicScreen(
                     }
                 }
             } else if (visibleTracks.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        if (showHiddenDrawer) "No hidden audio clips" else "No audio tracks match your filter",
-                        color = MxTextMuted
-                    )
+                item(key = "music_tracks_empty") {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            if (showHiddenDrawer) "No hidden audio clips" else "No audio tracks match your filter",
+                            color = MxTextMuted
+                        )
+                    }
                 }
             } else {
-                val queueIds = remember(visibleTracks) { visibleTracks.map { it.id } }
-                LazyColumn(
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(visibleTracks, key = { it.id }) { track ->
+                items(visibleTracks, key = { it.id }) { track ->
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                         AudioTrackRow(
                             track = track,
                             isHiddenView = showHiddenDrawer,

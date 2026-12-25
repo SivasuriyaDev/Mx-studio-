@@ -144,150 +144,159 @@ fun LiveTvScreen(
         }
     }
 
-    Column(
+    LazyColumn(
+        contentPadding = PaddingValues(bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
             .fillMaxSize()
             .background(MxCanvas)
     ) {
-        // Header
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(color = MxRose, shape = CircleShape, modifier = Modifier.size(8.dp)) {}
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Live TV Studio",
-                        color = MxTextPrimary,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Text(
-                    text = "${filteredChannels.size} channels live · HLS / ClearKey DASH",
-                    color = MxTextMuted,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-            IconButton(
-                onClick = { showSourceSheet = true },
-                modifier = Modifier.testTag("livetv_sources_button")
-            ) {
-                Icon(Icons.Filled.SettingsInputAntenna, contentDescription = "Playlist sources", tint = MxCyan)
-            }
-            IconButton(
-                onClick = { onRefresh(true, null) },
-                modifier = Modifier.testTag("livetv_refresh_button")
-            ) {
-                Icon(Icons.Filled.Refresh, contentDescription = "Refresh channels", tint = MxAmber)
-            }
-        }
-
-        if (uiState.liveTvLoading) {
-            LinearProgressIndicator(
-                color = MxAmber,
-                trackColor = MxSurface2,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-            )
-        }
-
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = { Text("Search TV channel, news, sports, cinema...") },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = MxTextMuted) },
-            trailingIcon = {
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { searchQuery = "" }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Clear", tint = MxTextMuted)
+        item(key = "livetv_header") {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Header
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Surface(color = MxRose, shape = CircleShape, modifier = Modifier.size(8.dp)) {}
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Live TV Studio",
+                                color = MxTextPrimary,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = "${filteredChannels.size} channels live · HLS / ClearKey DASH",
+                            color = MxTextMuted,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    IconButton(
+                        onClick = { showSourceSheet = true },
+                        modifier = Modifier.testTag("livetv_sources_button")
+                    ) {
+                        Icon(Icons.Filled.SettingsInputAntenna, contentDescription = "Playlist sources", tint = MxCyan)
+                    }
+                    IconButton(
+                        onClick = { onRefresh(true, null) },
+                        modifier = Modifier.testTag("livetv_refresh_button")
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh channels", tint = MxAmber)
                     }
                 }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-                .testTag("livetv_search_input")
-        )
 
-        // Language + Quality Filter Row
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item {
-                FilterChip(
-                    selected = tamilOnly,
-                    onClick = { tamilOnly = true },
-                    label = { Text("Tamil") },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MxAmber.copy(alpha = 0.2f),
-                        selectedLabelColor = MxAmber
+                if (uiState.liveTvLoading) {
+                    LinearProgressIndicator(
+                        color = MxAmber,
+                        trackColor = MxSurface2,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                     )
-                )
-            }
-            item {
-                FilterChip(
-                    selected = !tamilOnly,
-                    onClick = { tamilOnly = false },
-                    label = { Text("All India & Global") },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MxCyan.copy(alpha = 0.2f),
-                        selectedLabelColor = MxCyan
-                    )
-                )
-            }
-            items(TV_QUALITIES) { q ->
-                FilterChip(
-                    selected = selectedQuality == q,
-                    onClick = { selectedQuality = q },
-                    label = { Text(if (q == "All") "Any HD" else q) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MxEmerald.copy(alpha = 0.18f),
-                        selectedLabelColor = MxEmerald
-                    )
-                )
-            }
-        }
+                }
 
-        // Category Tabs
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(TV_CATEGORIES) { cat ->
-                FilterChip(
-                    selected = selectedCategory == cat,
-                    onClick = { selectedCategory = cat },
-                    label = { Text(cat) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MxAmber.copy(alpha = 0.22f),
-                        selectedLabelColor = MxAmber
-                    )
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search TV channel, news, sports, cinema...") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = MxTextMuted) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear", tint = MxTextMuted)
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("livetv_search_input")
                 )
+
+                // Language + Quality Filter Row
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item {
+                        FilterChip(
+                            selected = tamilOnly,
+                            onClick = { tamilOnly = true },
+                            label = { Text("Tamil") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MxAmber.copy(alpha = 0.2f),
+                                selectedLabelColor = MxAmber
+                            )
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = !tamilOnly,
+                            onClick = { tamilOnly = false },
+                            label = { Text("All India & Global") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MxCyan.copy(alpha = 0.2f),
+                                selectedLabelColor = MxCyan
+                            )
+                        )
+                    }
+                    items(TV_QUALITIES) { q ->
+                        FilterChip(
+                            selected = selectedQuality == q,
+                            onClick = { selectedQuality = q },
+                            label = { Text(if (q == "All") "Any HD" else q) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MxEmerald.copy(alpha = 0.18f),
+                                selectedLabelColor = MxEmerald
+                            )
+                        )
+                    }
+                }
+
+                // Category Tabs
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(TV_CATEGORIES) { cat ->
+                        FilterChip(
+                            selected = selectedCategory == cat,
+                            onClick = { selectedCategory = cat },
+                            label = { Text(cat) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MxAmber.copy(alpha = 0.22f),
+                                selectedLabelColor = MxAmber
+                            )
+                        )
+                    }
+                }
             }
         }
 
         if (filteredChannels.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Filled.LiveTv, contentDescription = null, tint = MxTextMuted, modifier = Modifier.size(48.dp))
-                    Spacer(Modifier.height(8.dp))
-                    Text("No channels found for current filters", color = MxTextMuted)
+            item(key = "livetv_empty") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp, horizontal = 16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Filled.LiveTv, contentDescription = null, tint = MxTextMuted, modifier = Modifier.size(48.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Text("No channels found for current filters", color = MxTextMuted)
+                    }
                 }
             }
         } else {
-            LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(filteredChannels, key = { it.id }) { ch ->
+            items(filteredChannels, key = { it.id }) { ch ->
+                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                     LiveTvChannelRow(
                         channel = ch,
                         isFavorite = ch.id in favSet,

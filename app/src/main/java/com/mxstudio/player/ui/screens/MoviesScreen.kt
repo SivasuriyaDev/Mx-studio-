@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -147,6 +148,7 @@ fun MoviesScreen(
     var dbMinRating by remember { mutableDoubleStateOf(0.0) }
     var dbSort by remember { mutableStateOf("newest") }
     var dbPage by remember { mutableIntStateOf(1) }
+    var dbFiltersExpanded by remember { mutableStateOf(false) }
 
     val activeQuickFilter = remember(activeDiscoverFilterId) {
         DISCOVER_QUICK_FILTERS.firstOrNull { it.id == activeDiscoverFilterId } ?: DISCOVER_QUICK_FILTERS.first()
@@ -217,209 +219,99 @@ fun MoviesScreen(
         explorerMode = true
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MxCanvas)
-    ) {
-        // Cinema Studio Header
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+    val activeDbFilterCount = remember(dbCategory, dbDecade, dbGenre, dbMinRating, dbSort) {
+        var c = 0
+        if (dbCategory != "all") c++
+        if (dbDecade != "all") c++
+        if (dbGenre != "all") c++
+        if (dbMinRating > 0.0) c++
+        if (dbSort != "newest") c++
+        c
+    }
+
+    @Composable
+    fun MoviesHeaderBlock() {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Cinema Studio Header
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(MxAmber)
+                        )
+                        Text(
+                            text = "Movies & Series OTT",
+                            color = MxTextPrimary,
+                            fontFamily = OutfitFontFamily,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    val stats = uiState.moviesHome?.stats
+                    val subText = if (stats != null && stats.total > 0) {
+                        "${stats.total} Titles · ${stats.tamilMovies} Tamil · ${stats.tamilSeries + stats.dubbedSeries} Series"
+                    } else {
+                        "Loading cinema catalog..."
+                    }
+                    Text(
+                        text = subText,
+                        color = MxTextSecondary,
+                        fontFamily = ManropeFontFamily,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                IconButton(
+                    onClick = onSyncDaily,
+                    enabled = !uiState.moviesSyncing,
+                    modifier = Modifier.testTag("movies_sync_button")
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(9.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
-                            .background(MxAmber)
-                    )
-                    Text(
-                        text = "Movies & Series OTT",
-                        color = MxTextPrimary,
-                        fontFamily = OutfitFontFamily,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                val stats = uiState.moviesHome?.stats
-                val subText = if (stats != null && stats.total > 0) {
-                    "${stats.total} Titles · ${stats.tamilMovies} Tamil · ${stats.tamilSeries + stats.dubbedSeries} Series"
-                } else {
-                    "Loading cinema catalog..."
-                }
-                Text(
-                    text = subText,
-                    color = MxTextSecondary,
-                    fontFamily = ManropeFontFamily,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            IconButton(
-                onClick = onSyncDaily,
-                enabled = !uiState.moviesSyncing,
-                modifier = Modifier.testTag("movies_sync_button")
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(MxSurface1)
-                        .border(1.dp, MxBorder, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (uiState.moviesSyncing) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MxAmber)
-                    } else {
-                        Icon(Icons.Filled.Sync, contentDescription = "Sync daily releases", tint = MxAmber, modifier = Modifier.size(20.dp))
-                    }
-                }
-            }
-        }
-
-        // Mode Switcher & Search
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 2.dp)
-        ) {
-            FilterChip(
-                selected = !explorerMode,
-                onClick = {
-                    explorerMode = false
-                    dbPage = 1
-                },
-                label = {
-                    Text(
-                        "Discover OTT",
-                        fontWeight = if (!explorerMode) FontWeight.Bold else FontWeight.Medium
-                    )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MxAmber.copy(alpha = 0.22f),
-                    selectedLabelColor = MxAmberLight
-                ),
-                border = FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = !explorerMode,
-                    borderColor = MxBorder,
-                    selectedBorderColor = MxAmber.copy(alpha = 0.65f)
-                ),
-                modifier = Modifier.testTag("movies_discover_tab")
-            )
-            FilterChip(
-                selected = explorerMode,
-                onClick = {
-                    explorerMode = true
-                    dbPage = 1
-                },
-                leadingIcon = {
-                    Icon(Icons.Filled.FilterList, contentDescription = null, modifier = Modifier.size(16.dp))
-                },
-                label = {
-                    Text(
-                        "Database 1980–2026",
-                        fontWeight = if (explorerMode) FontWeight.Bold else FontWeight.Medium
-                    )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MxCyan.copy(alpha = 0.2f),
-                    selectedLabelColor = MxCyan,
-                    selectedLeadingIconColor = MxCyan
-                ),
-                border = FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = explorerMode,
-                    borderColor = MxBorder,
-                    selectedBorderColor = MxCyan.copy(alpha = 0.65f)
-                ),
-                modifier = Modifier.testTag("movies_explorer_tab")
-            )
-        }
-
-        OutlinedTextField(
-            value = uiState.movieSearchQuery,
-            onValueChange = {
-                onSearchMovies(it)
-                if (explorerMode || isDiscoverFiltered) {
-                    dbPage = 1
-                    onQueryDatabase(
-                        if (isDiscoverFiltered) activeQuickFilter.category else dbCategory,
-                        if (isDiscoverFiltered) activeQuickFilter.decade else dbDecade,
-                        if (isDiscoverFiltered) activeQuickFilter.genre else dbGenre,
-                        if (isDiscoverFiltered) activeQuickFilter.minRating else dbMinRating,
-                        dbSort,
-                        it,
-                        1
-                    )
-                }
-            },
-            placeholder = { Text("Search movies, series, IMDb titles...", color = MxTextMuted) },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = MxAmber) },
-            trailingIcon = {
-                if (uiState.movieSearchQuery.isNotEmpty()) {
-                    IconButton(onClick = {
-                        onSearchMovies("")
-                        if (explorerMode || isDiscoverFiltered) {
-                            dbPage = 1
-                            onQueryDatabase(
-                                if (isDiscoverFiltered) activeQuickFilter.category else dbCategory,
-                                if (isDiscoverFiltered) activeQuickFilter.decade else dbDecade,
-                                if (isDiscoverFiltered) activeQuickFilter.genre else dbGenre,
-                                if (isDiscoverFiltered) activeQuickFilter.minRating else dbMinRating,
-                                dbSort,
-                                "",
-                                1
-                            )
+                            .background(MxSurface1)
+                            .border(1.dp, MxBorder, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (uiState.moviesSyncing) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MxAmber)
+                        } else {
+                            Icon(Icons.Filled.Sync, contentDescription = "Sync daily releases", tint = MxAmber, modifier = Modifier.size(20.dp))
                         }
-                    }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Clear search", tint = MxTextMuted)
                     }
                 }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = MxSurface1,
-                unfocusedContainerColor = MxSurface1,
-                focusedBorderColor = MxAmber.copy(alpha = 0.7f),
-                unfocusedBorderColor = MxBorder
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-                .testTag("movies_search_input")
-        )
+            }
 
-        if (!explorerMode && uiState.movieSearchQuery.trim().length < 2) {
+            // Mode Switcher & Collapsible Filters Toggle
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp)
             ) {
-                items(DISCOVER_QUICK_FILTERS, key = { it.id }) { qf ->
-                    val selected = activeDiscoverFilterId == qf.id
+                item {
                     FilterChip(
-                        selected = selected,
+                        selected = !explorerMode,
                         onClick = {
-                            activeDiscoverFilterId = qf.id
+                            explorerMode = false
                             dbPage = 1
-                            dbSort = qf.sort
                         },
                         label = {
                             Text(
-                                qf.label,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                "Discover OTT",
+                                fontWeight = if (!explorerMode) FontWeight.Bold else FontWeight.Medium
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
@@ -428,98 +320,179 @@ fun MoviesScreen(
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
-                            selected = selected,
+                            selected = !explorerMode,
                             borderColor = MxBorder,
-                            selectedBorderColor = MxAmber.copy(alpha = 0.6f)
+                            selectedBorderColor = MxAmber.copy(alpha = 0.65f)
                         ),
-                        modifier = Modifier.testTag("discover_cat_${qf.id}")
+                        modifier = Modifier.testTag("movies_discover_tab")
                     )
                 }
-            }
-        }
-
-        if (uiState.moviesLoading || uiState.movieSearching || uiState.dbQueryLoading) {
-            LinearProgressIndicator(
-                color = MxAmber,
-                trackColor = MxSurface2,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp)
-            )
-        }
-
-        when {
-            !explorerMode && uiState.movieSearchQuery.trim().length >= 2 -> {
-                if (uiState.movieSearchResults.isEmpty() && !uiState.movieSearching) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("No movies matched \"${uiState.movieSearchQuery}\"", color = MxTextMuted)
-                    }
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(116.dp),
-                        contentPadding = PaddingValues(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(uiState.movieSearchResults, key = { it.id }) { movie ->
-                            MoviePosterCard(movie = movie, onClick = { onOpenMovie(movie) })
-                        }
-                    }
+                item {
+                    FilterChip(
+                        selected = explorerMode,
+                        onClick = {
+                            explorerMode = true
+                            dbPage = 1
+                        },
+                        label = {
+                            Text(
+                                "Database",
+                                fontWeight = if (explorerMode) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MxCyan.copy(alpha = 0.2f),
+                            selectedLabelColor = MxCyan
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = explorerMode,
+                            borderColor = MxBorder,
+                            selectedBorderColor = MxCyan.copy(alpha = 0.65f)
+                        ),
+                        modifier = Modifier.testTag("movies_explorer_tab")
+                    )
                 }
-            }
-
-            isDiscoverFiltered -> {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(DB_SORTS) { (wire, label) ->
-                            FilterChip(
-                                selected = dbSort == wire,
-                                onClick = { dbSort = wire; dbPage = 1 },
-                                label = { Text(label) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MxEmerald.copy(alpha = 0.18f),
-                                    selectedLabelColor = MxEmerald
+                if (explorerMode) {
+                    item {
+                        FilterChip(
+                            selected = dbFiltersExpanded || activeDbFilterCount > 0,
+                            onClick = { dbFiltersExpanded = !dbFiltersExpanded },
+                            leadingIcon = {
+                                Icon(Icons.Filled.FilterList, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = {
+                                Text(
+                                    if (activeDbFilterCount > 0) "Filters ($activeDbFilterCount)" else "Filters",
+                                    fontWeight = FontWeight.SemiBold
                                 )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MxAmber.copy(alpha = 0.2f),
+                                selectedLabelColor = MxAmberLight,
+                                selectedLeadingIconColor = MxAmberLight
+                            ),
+                            modifier = Modifier.testTag("db_filters_toggle_btn")
+                        )
+                    }
+                    if (activeDbFilterCount > 0) {
+                        item {
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    dbCategory = "all"
+                                    dbDecade = "all"
+                                    dbGenre = "all"
+                                    dbMinRating = 0.0
+                                    dbSort = "newest"
+                                    dbPage = 1
+                                },
+                                label = { Text("Reset") },
+                                modifier = Modifier.testTag("db_filters_reset_btn")
                             )
                         }
                     }
-                    val dbRes = uiState.dbQueryResult
-                    if (dbRes != null) {
-                        if (dbRes.items.isEmpty() && !uiState.dbQueryLoading) {
-                            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                Text("No titles found in ${activeQuickFilter.label}", color = MxTextMuted)
+                }
+            }
+
+            // Compact Search Field (scrolls cleanly with page)
+            OutlinedTextField(
+                value = uiState.movieSearchQuery,
+                onValueChange = {
+                    onSearchMovies(it)
+                    if (explorerMode || isDiscoverFiltered) {
+                        dbPage = 1
+                        onQueryDatabase(
+                            if (isDiscoverFiltered) activeQuickFilter.category else dbCategory,
+                            if (isDiscoverFiltered) activeQuickFilter.decade else dbDecade,
+                            if (isDiscoverFiltered) activeQuickFilter.genre else dbGenre,
+                            if (isDiscoverFiltered) activeQuickFilter.minRating else dbMinRating,
+                            dbSort,
+                            it,
+                            1
+                        )
+                    }
+                },
+                placeholder = { Text("Search movies, series, IMDb titles...", color = MxTextMuted) },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = MxAmber) },
+                trailingIcon = {
+                    if (uiState.movieSearchQuery.isNotEmpty()) {
+                        IconButton(onClick = {
+                            onSearchMovies("")
+                            if (explorerMode || isDiscoverFiltered) {
+                                dbPage = 1
+                                onQueryDatabase(
+                                    if (isDiscoverFiltered) activeQuickFilter.category else dbCategory,
+                                    if (isDiscoverFiltered) activeQuickFilter.decade else dbDecade,
+                                    if (isDiscoverFiltered) activeQuickFilter.genre else dbGenre,
+                                    if (isDiscoverFiltered) activeQuickFilter.minRating else dbMinRating,
+                                    dbSort,
+                                    "",
+                                    1
+                                )
                             }
-                        } else {
-                            LazyVerticalGrid(
-                                columns = GridCells.Adaptive(116.dp),
-                                contentPadding = PaddingValues(16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                items(dbRes.items, key = { it.id }) { movie ->
-                                    MoviePosterCard(movie = movie, onClick = { onOpenMovie(movie) })
-                                }
-                            }
+                        }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Clear search", tint = MxTextMuted)
                         }
-                        PaginationFooter(
-                            page = dbRes.page,
-                            totalPages = maxOf(1, dbRes.totalPages),
-                            totalItems = dbRes.total,
-                            hasMore = dbRes.hasMore,
-                            onPrev = { if (dbPage > 1) dbPage-- },
-                            onNext = { if (dbRes.hasMore) dbPage++ }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MxSurface1,
+                    unfocusedContainerColor = MxSurface1,
+                    focusedBorderColor = MxAmber.copy(alpha = 0.7f),
+                    unfocusedBorderColor = MxBorder
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .testTag("movies_search_input")
+            )
+
+            // Quick Category Strip in Discover mode
+            if (!explorerMode && uiState.movieSearchQuery.trim().length < 2) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(DISCOVER_QUICK_FILTERS, key = { it.id }) { qf ->
+                        val selected = activeDiscoverFilterId == qf.id
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                activeDiscoverFilterId = qf.id
+                                dbPage = 1
+                                dbSort = qf.sort
+                            },
+                            label = {
+                                Text(
+                                    qf.label,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MxAmber.copy(alpha = 0.22f),
+                                selectedLabelColor = MxAmberLight
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = MxBorder,
+                                selectedBorderColor = MxAmber.copy(alpha = 0.6f)
+                            ),
+                            modifier = Modifier.testTag("discover_cat_${qf.id}")
                         )
                     }
                 }
             }
 
-            explorerMode -> {
-                Column(modifier = Modifier.fillMaxSize()) {
+            // Collapsible Database Filters (scrolls with movies even when expanded!)
+            if (explorerMode && dbFiltersExpanded) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.padding(bottom = 4.dp)
+                ) {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -590,46 +563,139 @@ fun MoviesScreen(
                             )
                         }
                     }
+                }
+            }
 
-                    val dbRes = uiState.dbQueryResult
+            if (isDiscoverFiltered) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(DB_SORTS) { (wire, label) ->
+                        FilterChip(
+                            selected = dbSort == wire,
+                            onClick = { dbSort = wire; dbPage = 1 },
+                            label = { Text(label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MxEmerald.copy(alpha = 0.18f),
+                                selectedLabelColor = MxEmerald
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (uiState.moviesLoading || uiState.movieSearching || uiState.dbQueryLoading) {
+                LinearProgressIndicator(
+                    color = MxAmber,
+                    trackColor = MxSurface2,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MxCanvas)
+    ) {
+        when {
+            !explorerMode && uiState.movieSearchQuery.trim().length >= 2 -> {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    contentPadding = PaddingValues(bottom = 96.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "search_header") {
+                        MoviesHeaderBlock()
+                    }
+                    if (uiState.movieSearchResults.isEmpty() && !uiState.movieSearching) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "search_empty") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 48.dp, horizontal = 16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("No movies matched \"${uiState.movieSearchQuery}\"", color = MxTextMuted)
+                            }
+                        }
+                    } else {
+                        items(uiState.movieSearchResults, key = { it.id }) { movie ->
+                            MoviePosterCard(
+                                movie = movie,
+                                onClick = { onOpenMovie(movie) },
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            isDiscoverFiltered || explorerMode -> {
+                val dbRes = uiState.dbQueryResult
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    contentPadding = PaddingValues(bottom = 96.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "db_header") {
+                        MoviesHeaderBlock()
+                    }
                     if (dbRes != null) {
                         if (dbRes.items.isEmpty() && !uiState.dbQueryLoading) {
-                            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("No matching titles found", color = MxTextMuted)
-                                    OutlinedButton(onClick = {
-                                        dbCategory = "all"
-                                        dbDecade = "all"
-                                        dbGenre = "all"
-                                        dbMinRating = 0.0
-                                        dbSort = "newest"
-                                        dbPage = 1
-                                    }) {
-                                        Text("Reset Filters")
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "db_empty") {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 48.dp, horizontal = 16.dp)
+                                ) {
+                                    Text(
+                                        if (explorerMode) "No matching titles found" else "No titles found in ${activeQuickFilter.label}",
+                                        color = MxTextMuted
+                                    )
+                                    if (explorerMode) {
+                                        OutlinedButton(onClick = {
+                                            dbCategory = "all"
+                                            dbDecade = "all"
+                                            dbGenre = "all"
+                                            dbMinRating = 0.0
+                                            dbSort = "newest"
+                                            dbPage = 1
+                                        }) {
+                                            Text("Reset Filters")
+                                        }
                                     }
                                 }
                             }
                         } else {
-                            LazyVerticalGrid(
-                                columns = GridCells.Adaptive(116.dp),
-                                contentPadding = PaddingValues(16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                items(dbRes.items, key = { it.id }) { movie ->
-                                    MoviePosterCard(movie = movie, onClick = { onOpenMovie(movie) })
-                                }
+                            items(dbRes.items, key = { it.id }) { movie ->
+                                MoviePosterCard(
+                                    movie = movie,
+                                    onClick = { onOpenMovie(movie) },
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                            }
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "db_pagination") {
+                                PaginationFooter(
+                                    page = dbRes.page,
+                                    totalPages = maxOf(1, dbRes.totalPages),
+                                    totalItems = dbRes.total,
+                                    hasMore = dbRes.hasMore,
+                                    onPrev = { if (dbPage > 1) dbPage-- },
+                                    onNext = { if (dbRes.hasMore) dbPage++ }
+                                )
                             }
                         }
-                        PaginationFooter(
-                            page = dbRes.page,
-                            totalPages = maxOf(1, dbRes.totalPages),
-                            totalItems = dbRes.total,
-                            hasMore = dbRes.hasMore,
-                            onPrev = { if (dbPage > 1) dbPage-- },
-                            onNext = { if (dbRes.hasMore) dbPage++ }
-                        )
                     }
                 }
             }
@@ -637,14 +703,18 @@ fun MoviesScreen(
             else -> {
                 val home = uiState.moviesHome
                 LazyColumn(
-                    contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    contentPadding = PaddingValues(bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    item(key = "home_header") {
+                        MoviesHeaderBlock()
+                    }
+
                     // Swipeable Hero Spotlight Carousel
                     val banners = home?.heroBanners.orEmpty().take(6)
                     if (banners.isNotEmpty()) {
-                        item {
+                        item(key = "hero_carousel") {
                             HeroSpotlightCarousel(
                                 banners = banners,
                                 onOpenMovie = onOpenMovie
@@ -654,7 +724,7 @@ fun MoviesScreen(
 
                     // Continue Watching Movies
                     if (continueMovies.isNotEmpty()) {
-                        item {
+                        item(key = "continue_movies") {
                             MovieSectionRow(
                                 title = "Continue Watching",
                                 subtitle = "Pick up right where you paused",
@@ -947,7 +1017,7 @@ private fun MovieSectionRow(
                 MoviePosterCard(
                     movie = m,
                     onClick = { onOpenMovie(m) },
-                    modifier = Modifier.width(126.dp)
+                    modifier = Modifier.width(108.dp)
                 )
             }
         }
@@ -1053,18 +1123,19 @@ private fun MoviePosterCard(
                 )
             }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(5.dp))
         Text(
             text = movie.name,
             color = MxTextPrimary,
             fontWeight = FontWeight.SemiBold,
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.labelMedium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
         Text(
             text = listOfNotNull(movie.releaseYear, movie.audioBadge ?: if (movie.hasTamilAudio) "Tamil" else null).joinToString(" · "),
             color = MxTextMuted,
+            fontSize = 10.sp,
             style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
