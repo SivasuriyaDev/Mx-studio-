@@ -101,18 +101,36 @@ object ConnectivityRepository {
 
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
             val now = System.currentTimeMillis()
-            val out = mutableListOf<Cookie>()
+            val byName = LinkedHashMap<String, Cookie>()
             val reqHost = url.host.lowercase(Locale.US)
             for ((domain, cookies) in store) {
                 if (reqHost == domain || reqHost.endsWith(".$domain")) {
                     for (c in cookies) {
                         if (c.expiresAt > now && c.matches(url)) {
-                            out.add(c)
+                            byName[c.name] = c
                         }
                     }
                 }
             }
-            return out
+            // Merge any WebView CookieManager cookies (e.g. Cloudflare cf_clearance or NetMirror CDN auth cookies)
+            runCatching {
+                val raw = android.webkit.CookieManager.getInstance().getCookie(url.toString())
+                if (!raw.isNullOrBlank()) {
+                    for (pair in raw.split(';')) {
+                        val eq = pair.indexOf('=')
+                        if (eq > 0) {
+                            val name = pair.substring(0, eq).trim()
+                            val value = pair.substring(eq + 1).trim()
+                            if (name.isNotEmpty() && name !in byName) {
+                                Cookie.parse(url, "$name=$value")?.let { parsed ->
+                                    byName[name] = parsed
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return byName.values.toList()
         }
     }
 
@@ -126,15 +144,34 @@ object ConnectivityRepository {
         }
     }
 
+    private val ssrfRedirectGuard = okhttp3.Interceptor { chain ->
+        val request = chain.request()
+        val initialHost = request.url.host.lowercase(Locale.US)
+        val startedLoopback = initialHost == "127.0.0.1" || initialHost == "localhost" || initialHost == "::1"
+        val response = chain.proceed(request)
+        if (!startedLoopback && response.isRedirect) {
+            val location = response.header("Location")
+            if (!location.isNullOrBlank()) {
+                val resolved = request.url.resolve(location)
+                if (resolved != null && !isPublicHttpUrl(resolved.toString())) {
+                    response.close()
+                    throw IOException("Blocked redirect to non-public address")
+                }
+            }
+        }
+        response
+    }
+
     val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .dns(customDns)
         .cookieJar(sharedCookieJar)
+        .addNetworkInterceptor(ssrfRedirectGuard)
         .followRedirects(true)
         .followSslRedirects(true)
-        .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.COMPATIBLE_TLS, ConnectionSpec.CLEARTEXT))
+        .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
         .build()
 
     val manualClient: OkHttpClient = client.newBuilder()
@@ -148,6 +185,7 @@ object ConnectivityRepository {
     val streamClient: OkHttpClient = client.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
+        .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.CLEARTEXT))
         .build()
 
     fun init(context: Context) {
@@ -207,6 +245,10 @@ object ConnectivityRepository {
             .replace("^", "%5E")
     }
 
+    private val HEADER_NAME_RE = Regex("^[A-Za-z0-9-]+$")
+    private val IPV4_LITERAL_RE = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
+    private val OBFUSCATED_IP_RE = Regex("^(0x[0-9a-fA-F]+|\\d+)$")
+
     fun isPublicHttpUrl(rawUrl: String?): Boolean {
         if (rawUrl.isNullOrBlank()) return false
         val trimmed = sanitizeUrl(rawUrl)
@@ -214,11 +256,37 @@ object ConnectivityRepository {
         return runCatching {
             val uri = URI.create(trimmed)
             if (!uri.userInfo.isNullOrEmpty()) return false
-            val host = uri.host?.lowercase(Locale.US) ?: return false
-            if (host == "localhost" || host == "127.0.0.1" || host == "0.0.0.0" || host == "::1") return false
-            if (host.endsWith(".local") || host.endsWith(".internal")) return false
-            if (host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("169.254.")) return false
-            if (Regex("^172\\.(1[6-9]|2\\d|3[0-1])\\..*").matches(host)) return false
+            val rawHost = uri.host?.lowercase(Locale.US)?.trim() ?: return false
+            val host = rawHost.removePrefix("[").removeSuffix("]")
+            if (host.isEmpty()) return false
+            if (host == "localhost" || host == "0.0.0.0" || host == "::" || host == "::1" || host == "0:0:0:0:0:0:0:1") return false
+            if (host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".localhost")) return false
+            if (OBFUSCATED_IP_RE.matches(host)) return false
+            if (host.contains(':')) {
+                // Reject IPv6 private, link-local, loopback, multicast, and IPv4-mapped private addresses
+                val addr = InetAddress.getByName(host)
+                if (isPrivateOrReservedInetAddress(addr)) return false
+                if (host.startsWith("::ffff:")) {
+                    val mapped = host.removePrefix("::ffff:")
+                    if (mapped.contains('.')) {
+                        val mAddr = InetAddress.getByName(mapped)
+                        if (isPrivateOrReservedInetAddress(mAddr)) return false
+                    }
+                }
+            } else {
+                val m = IPV4_LITERAL_RE.matchEntire(host)
+                if (m != null) {
+                    val octets = m.groupValues.drop(1).map { it.toIntOrNull() ?: return false }
+                    if (octets.any { it !in 0..255 }) return false
+                    val a = octets[0]
+                    val b = octets[1]
+                    if (a == 0 || a == 10 || a == 127 || a >= 224) return false
+                    if (a == 169 && b == 254) return false
+                    if (a == 172 && b in 16..31) return false
+                    if (a == 192 && b == 168) return false
+                    if (a == 100 && b in 64..127) return false
+                }
+            }
             true
         }.getOrDefault(false)
     }
@@ -340,6 +408,11 @@ object ConnectivityRepository {
                 val params = sock.sslParameters
                 params.serverNames = listOf(SNIHostName(dotSni))
                 sock.sslParameters = params
+                val supported = sock.supportedProtocols.toSet()
+                val modernProtocols = listOf("TLSv1.3", "TLSv1.2").filter { it in supported }
+                if (modernProtocols.isNotEmpty()) {
+                    sock.enabledProtocols = modernProtocols.toTypedArray()
+                }
                 sock.connect(InetSocketAddress(dotIp, 853), timeoutMs)
                 sock.soTimeout = timeoutMs
                 sock.startHandshake()
@@ -540,6 +613,7 @@ object ConnectivityRepository {
     @Throws(IOException::class)
     fun getText(url: String, extraHeaders: Map<String, String> = emptyMap(), timeoutMs: Int = 12_000): String {
         val safeUrl = sanitizeUrl(url)
+        if (!isPublicHttpUrl(safeUrl)) throw IOException("Blocked non-public URL")
         val http = if (timeoutMs > 0 && timeoutMs != 20_000) {
             client.newBuilder()
                 .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
@@ -558,8 +632,9 @@ object ConnectivityRepository {
             .header("Sec-Fetch-Site", "none")
             .header("Upgrade-Insecure-Requests", "1")
         extraHeaders.forEach { (k, v) ->
+            val name = k.trim()
             val clean = sanitizeHeaderValue(v)
-            if (k.isNotBlank() && clean.isNotEmpty()) rb.header(k.trim(), clean)
+            if (HEADER_NAME_RE.matches(name) && clean.isNotEmpty()) rb.header(name, clean)
         }
         http.newCall(rb.build()).execute().use { resp ->
             if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} for $safeUrl")
@@ -571,19 +646,22 @@ object ConnectivityRepository {
 
     @Throws(IOException::class)
     fun postJson(url: String, jsonPayload: String, extraHeaders: Map<String, String> = emptyMap(), timeoutMs: Int = 10_000): String {
+        val safeUrl = sanitizeUrl(url)
+        if (!isPublicHttpUrl(safeUrl)) throw IOException("Blocked non-public URL")
         val http = client.newBuilder().readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS).build()
         val body = jsonPayload.toRequestBody("application/json; charset=utf-8".toMediaType())
         val rb = Request.Builder()
-            .url(url)
+            .url(safeUrl)
             .post(body)
             .header("User-Agent", BROWSER_UA)
             .header("Accept", "application/json, */*")
         extraHeaders.forEach { (k, v) ->
+            val name = k.trim()
             val clean = sanitizeHeaderValue(v)
-            if (k.isNotBlank() && clean.isNotEmpty()) rb.header(k.trim(), clean)
+            if (HEADER_NAME_RE.matches(name) && clean.isNotEmpty()) rb.header(name, clean)
         }
         http.newCall(rb.build()).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} for $url")
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} for $safeUrl")
             return resp.body?.string().orEmpty()
         }
     }
@@ -597,6 +675,7 @@ object ConnectivityRepository {
         timeoutMs: Int = 9000
     ): Response {
         val safeUrl = sanitizeUrl(url)
+        if (!isPublicHttpUrl(safeUrl)) throw IOException("Blocked non-public URL")
         val http = manualClient.newBuilder()
             .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
             .connectTimeout(minOf(timeoutMs, 10_000).toLong(), TimeUnit.MILLISECONDS)
@@ -614,10 +693,85 @@ object ConnectivityRepository {
             else -> rb.get()
         }
         headers.forEach { (k, v) ->
+            val name = k.trim()
             val clean = sanitizeHeaderValue(v)
-            if (k.isNotBlank() && clean.isNotEmpty()) rb.header(k.trim(), clean)
+            if (HEADER_NAME_RE.matches(name) && clean.isNotEmpty()) rb.header(name, clean)
         }
         return http.newCall(rb.build()).execute()
+    }
+
+    fun seedCookieHeader(url: String?, cookieHeader: String?) {
+        if (url.isNullOrBlank() || cookieHeader.isNullOrBlank()) return
+        val httpUrl = runCatching { okhttp3.HttpUrl.Builder().apply {
+            val u = URI.create(sanitizeUrl(url))
+            scheme(u.scheme ?: "https")
+            host(u.host ?: return)
+            if (u.port > 0) port(u.port)
+        }.build() }.getOrNull() ?: return
+        val parsed = mutableListOf<Cookie>()
+        for (pair in cookieHeader.split(';')) {
+            val eq = pair.indexOf('=')
+            if (eq > 0) {
+                val n = pair.substring(0, eq).trim()
+                val v = pair.substring(eq + 1).trim()
+                if (n.isNotEmpty()) {
+                    Cookie.parse(httpUrl, "$n=$v")?.let { parsed.add(it) }
+                }
+            }
+        }
+        if (parsed.isNotEmpty()) {
+            sharedCookieJar.saveFromResponse(httpUrl, parsed)
+        }
+    }
+
+    fun getMergedCookieHeader(vararg urls: String?): String? {
+        val merged = LinkedHashMap<String, String>()
+        for (raw in urls) {
+            if (raw.isNullOrBlank() || !isPublicHttpUrl(raw)) continue
+            val clean = sanitizeUrl(raw)
+            runCatching {
+                val u = URI.create(clean)
+                val httpUrl = HttpUrl.Builder()
+                    .scheme(u.scheme ?: "https")
+                    .host(u.host ?: return@runCatching)
+                    .apply { if (u.port > 0) port(u.port) }
+                    .encodedPath(u.rawPath?.takeIf { it.isNotEmpty() } ?: "/")
+                    .build()
+                for (c in sharedCookieJar.loadForRequest(httpUrl)) {
+                    merged[c.name] = c.value
+                }
+            }
+            runCatching {
+                val wvCookie = android.webkit.CookieManager.getInstance().getCookie(clean)
+                if (!wvCookie.isNullOrBlank()) {
+                    for (pair in wvCookie.split(';')) {
+                        val eq = pair.indexOf('=')
+                        if (eq > 0) {
+                            val n = pair.substring(0, eq).trim()
+                            val v = pair.substring(eq + 1).trim()
+                            if (n.isNotEmpty()) merged[n] = v
+                        }
+                    }
+                }
+            }
+        }
+        if (merged.isEmpty()) return null
+        val header = merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        return sanitizeHeaderValue(header).takeIf { it.isNotEmpty() }
+    }
+
+    fun deriveOrigin(rawUrl: String?): String? {
+        if (rawUrl.isNullOrBlank() || !isPublicHttpUrl(rawUrl)) return null
+        return runCatching {
+            val u = URI.create(sanitizeUrl(rawUrl))
+            val scheme = u.scheme ?: return@runCatching null
+            val host = u.host ?: return@runCatching null
+            if (u.port > 0 && !((scheme.equals("https", true) && u.port == 443) || (scheme.equals("http", true) && u.port == 80))) {
+                "$scheme://$host:${u.port}"
+            } else {
+                "$scheme://$host"
+            }
+        }.getOrNull()
     }
 
     fun sanitizeHeaderValue(raw: String?): String {

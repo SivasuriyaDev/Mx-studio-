@@ -8,8 +8,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.WindowManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -48,7 +50,15 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
 import com.mxstudio.player.model.ActiveTab
+import com.mxstudio.player.network.ConnectivityRepository
+import com.mxstudio.player.player.MxPlayerController
 import com.mxstudio.player.player.TorrentPhase
 import com.mxstudio.player.ui.MainViewModel
 import com.mxstudio.player.ui.components.MiniPlayerBar
@@ -72,13 +82,33 @@ import com.mxstudio.player.ui.theme.MxStudioTheme
 import com.mxstudio.player.ui.theme.MxSurface1
 import com.mxstudio.player.ui.theme.MxTextPrimary
 import com.mxstudio.player.ui.theme.MxTextSecondary
+import kotlinx.serialization.Serializable
+
+@Serializable private object FoldersRoute
+@Serializable private object MusicRoute
+@Serializable private object LiveTvRoute
+@Serializable private object MoviesRoute
+@Serializable private object VaultRoute
+@Serializable private object SettingsRoute
+
+private fun routeForTab(tab: ActiveTab): Any = when (tab) {
+    ActiveTab.FOLDERS -> FoldersRoute
+    ActiveTab.MUSIC -> MusicRoute
+    ActiveTab.LIVE_TV -> LiveTvRoute
+    ActiveTab.MOVIES -> MoviesRoute
+    ActiveTab.VAULT -> VaultRoute
+    ActiveTab.SETTINGS -> SettingsRoute
+}
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
 
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
         handleIncomingIntent(intent)
 
@@ -103,7 +133,9 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_VIEW) {
             intent.data?.let { uri ->
-                viewModel.handleExternalContentUri(uri)
+                if (!MxPlayerController.isDisallowedPrivateFileUri(this, uri)) {
+                    viewModel.handleExternalContentUri(uri)
+                }
             }
         }
     }
@@ -131,10 +163,77 @@ private fun MxStudioRoot(
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    DisposableEffect(lifecycleOwner) {
+    val navController = rememberNavController()
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentDest = navBackStackEntry?.destination
+    val currentTab = remember(currentDest) {
+        when {
+            currentDest?.hasRoute<FoldersRoute>() == true -> ActiveTab.FOLDERS
+            currentDest?.hasRoute<MusicRoute>() == true -> ActiveTab.MUSIC
+            currentDest?.hasRoute<LiveTvRoute>() == true -> ActiveTab.LIVE_TV
+            currentDest?.hasRoute<MoviesRoute>() == true -> ActiveTab.MOVIES
+            currentDest?.hasRoute<VaultRoute>() == true -> ActiveTab.VAULT
+            currentDest?.hasRoute<SettingsRoute>() == true -> ActiveTab.SETTINGS
+            else -> ActiveTab.FOLDERS
+        }
+    }
+
+    LaunchedEffect(currentTab) {
+        if (uiState.activeTab != currentTab) {
+            viewModel.selectTab(currentTab)
+        }
+    }
+
+    val navigateToTab: (ActiveTab) -> Unit = { tab ->
+        if (uiState.selectedMovie != null) viewModel.closeMovieDetail()
+        if (tab == currentTab) {
+            when (tab) {
+                ActiveTab.FOLDERS -> {
+                    viewModel.openFolder(null)
+                    viewModel.selectPlaylist(null)
+                }
+                ActiveTab.MOVIES -> viewModel.searchMovies("")
+                else -> Unit
+            }
+        } else {
+            navController.navigate(routeForTab(tab)) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
+    val hostContext = LocalContext.current
+    val isSensitiveScreen = currentTab == ActiveTab.VAULT || uiState.activePlayerRequest?.item?.isPrivate == true
+
+    DisposableEffect(isSensitiveScreen, hostContext) {
+        val window = (hostContext as? ComponentActivity)?.window
+        if (isSensitiveScreen) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose {
+            if (isSensitiveScreen) {
+                window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, hostContext) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                viewModel.onAppBackgrounded()
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    val changingConfig = (hostContext as? ComponentActivity)?.isChangingConfigurations == true
+                    if (!changingConfig) {
+                        viewModel.onAppBackgrounded()
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> viewModel.syncMediaPermissionState()
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -149,11 +248,22 @@ private fun MxStudioRoot(
         }
     }
 
-    val hostContext = LocalContext.current
     var askedNotifPermission by remember { mutableStateOf(false) }
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
+    val mediaPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        if (results.values.any { it }) {
+            viewModel.onMediaPermissionGranted(silent = false)
+        } else {
+            viewModel.dismissStoragePermissionPrompt()
+        }
+    }
+    val requestMediaPermissions: () -> Unit = {
+        mediaPermissionLauncher.launch(requiredMediaPermissions())
+    }
     val startupSafTreeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             viewModel.connectAndScanSafFolder(uri)
@@ -180,6 +290,12 @@ private fun MxStudioRoot(
         val extUri = uiState.pendingExternalUri
         if (!extUri.isNullOrBlank()) {
             viewModel.clearPendingExternalUri()
+            val allowedExternal = extUri.startsWith("magnet:", ignoreCase = true) ||
+                ConnectivityRepository.isPublicHttpUrl(extUri)
+            if (!allowedExternal) {
+                viewModel.showToast("Blocked unsupported external link")
+                return@LaunchedEffect
+            }
             runCatching {
                 val extIntent = Intent(Intent.ACTION_VIEW, Uri.parse(extUri)).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -213,12 +329,9 @@ private fun MxStudioRoot(
                             )
                         }
                         MxBottomBar(
-                            activeTab = uiState.activeTab,
+                            activeTab = currentTab,
                             strings = uiState.strings,
-                            onSelect = { tab ->
-                                if (uiState.selectedMovie != null) viewModel.closeMovieDetail()
-                                viewModel.selectTab(tab)
-                            }
+                            onSelect = navigateToTab
                         )
                     }
                 }
@@ -231,66 +344,74 @@ private fun MxStudioRoot(
             ) {
                 if (isExpandedWidth) {
                     MxNavigationRail(
-                        activeTab = uiState.activeTab,
+                        activeTab = currentTab,
                         strings = uiState.strings,
-                        onSelect = { tab ->
-                            if (uiState.selectedMovie != null) viewModel.closeMovieDetail()
-                            viewModel.selectTab(tab)
-                        }
+                        onSelect = navigateToTab
                     )
                 }
 
                 Column(modifier = Modifier.weight(1f).fillMaxSize()) {
                     Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                        when (uiState.activeTab) {
-                            ActiveTab.FOLDERS -> FoldersScreen(
-                                uiState = uiState,
-                                onConnectSafTree = viewModel::connectAndScanSafFolder,
-                                onRescanSafTree = viewModel::rescanConnectedFolder,
-                                onImportPickedUris = viewModel::importPickedMediaUris,
-                                onOpenStreamDialog = { viewModel.setShowStreamUrlDialog(true) },
-                                onOpenFolder = viewModel::openFolder,
-                                onSelectPlaylist = viewModel::selectPlaylist,
-                                onPlayItem = { item, queueOverride ->
-                                    viewModel.playMediaItem(item, queueOverride)
-                                },
-                                onAddToQueueNext = viewModel::addToQueueNext,
-                                onToggleFavorite = viewModel::toggleFavorite,
-                                onUpdateItem = viewModel::updateMediaItem,
-                                onSetPrivate = viewModel::setItemsPrivate,
-                                onMoveItemsToFolder = viewModel::moveItemsToFolder,
-                                onDeleteItems = viewModel::deleteMediaItems,
-                                onRenameFolder = viewModel::renameFolder,
-                                onDeleteFolder = viewModel::deleteFolder,
-                                onCreatePlaylist = viewModel::createPlaylist,
-                                onAddToPlaylist = viewModel::addItemsToPlaylist,
-                                onDeletePlaylist = viewModel::deletePlaylist,
-                                onToggleResumePlayback = viewModel::setResumePlaybackEnabled,
-                                onResumeVideo = viewModel::resumeLastVideo,
-                                onResumeAudio = viewModel::resumeLastAudio,
-                                onOpenAudioStudio = { viewModel.setShowAudioStudio(true) }
-                            )
+                        NavHost(
+                            navController = navController,
+                            startDestination = FoldersRoute,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            composable<FoldersRoute> {
+                                FoldersScreen(
+                                    uiState = uiState,
+                                    onConnectSafTree = viewModel::connectAndScanSafFolder,
+                                    onRescanSafTree = viewModel::rescanConnectedFolder,
+                                    onRequestMediaPermission = requestMediaPermissions,
+                                    onImportPickedUris = viewModel::importPickedMediaUris,
+                                    onOpenStreamDialog = { viewModel.setShowStreamUrlDialog(true) },
+                                    onOpenFolder = viewModel::openFolder,
+                                    onSelectPlaylist = viewModel::selectPlaylist,
+                                    onPlayItem = { item, queueOverride ->
+                                        viewModel.playMediaItem(item, queueOverride)
+                                    },
+                                    onAddToQueueNext = viewModel::addToQueueNext,
+                                    onToggleFavorite = viewModel::toggleFavorite,
+                                    onUpdateItem = viewModel::updateMediaItem,
+                                    onSetPrivate = viewModel::setItemsPrivate,
+                                    onMoveItemsToFolder = viewModel::moveItemsToFolder,
+                                    onDeleteItems = viewModel::deleteMediaItems,
+                                    onRenameFolder = viewModel::renameFolder,
+                                    onDeleteFolder = viewModel::deleteFolder,
+                                    onCreatePlaylist = viewModel::createPlaylist,
+                                    onAddToPlaylist = viewModel::addItemsToPlaylist,
+                                    onDeletePlaylist = viewModel::deletePlaylist,
+                                    onToggleResumePlayback = viewModel::setResumePlaybackEnabled,
+                                    onResumeVideo = viewModel::resumeLastVideo,
+                                    onResumeAudio = viewModel::resumeLastAudio,
+                                    onOpenAudioStudio = { viewModel.setShowAudioStudio(true) }
+                                )
+                            }
 
-                            ActiveTab.MUSIC -> MusicScreen(
-                                uiState = uiState,
-                                onPlayTrack = { track, queueIds -> viewModel.playMediaItem(track, queueIds) },
-                                onResumeLastSong = viewModel::resumeLastAudio,
-                                onAddToQueueNext = viewModel::addToQueueNext,
-                                onImportAudioUris = viewModel::importPickedMediaUris,
-                                onToggleHideShortAudio = viewModel::toggleHideShortAudio,
-                                onToggleHideTrack = viewModel::toggleHiddenAudioItem,
-                                onToggleHideFolder = viewModel::toggleHiddenAudioFolder,
-                                onOpenAudioStudio = { viewModel.setShowAudioStudio(true) }
-                            )
+                            composable<MusicRoute> {
+                                MusicScreen(
+                                    uiState = uiState,
+                                    onPlayTrack = { track, queueIds -> viewModel.playMediaItem(track, queueIds) },
+                                    onResumeLastSong = viewModel::resumeLastAudio,
+                                    onAddToQueueNext = viewModel::addToQueueNext,
+                                    onImportAudioUris = viewModel::importPickedMediaUris,
+                                    onToggleHideShortAudio = viewModel::toggleHideShortAudio,
+                                    onToggleHideTrack = viewModel::toggleHiddenAudioItem,
+                                    onToggleHideFolder = viewModel::toggleHiddenAudioFolder,
+                                    onOpenAudioStudio = { viewModel.setShowAudioStudio(true) }
+                                )
+                            }
 
-                            ActiveTab.LIVE_TV -> LiveTvScreen(
-                                uiState = uiState,
-                                onPlayChannel = viewModel::playLiveTvChannel,
-                                onToggleFavorite = viewModel::toggleLiveTvFavorite,
-                                onRefresh = viewModel::loadLiveTv
-                            )
+                            composable<LiveTvRoute> {
+                                LiveTvScreen(
+                                    uiState = uiState,
+                                    onPlayChannel = viewModel::playLiveTvChannel,
+                                    onToggleFavorite = viewModel::toggleLiveTvFavorite,
+                                    onRefresh = viewModel::loadLiveTv
+                                )
+                            }
 
-                            ActiveTab.MOVIES -> {
+                            composable<MoviesRoute> {
                                 val selMovie = uiState.selectedMovie
                                 if (selMovie != null) {
                                     MovieDetailScreen(
@@ -302,7 +423,9 @@ private fun MxStudioRoot(
                                         onPlayTrailer = viewModel::playMovieTrailer,
                                         onCloseTrailer = viewModel::closeInlineTrailer,
                                         onFallbackTrailerEmbed = viewModel::fallbackInlineTrailerToEmbed,
-                                        onSelectEpisode = { ep -> viewModel.loadAndPlayEpisode(selMovie, ep) }
+                                        onSelectEpisode = { ep -> viewModel.loadAndPlayEpisode(selMovie, ep, autoPlay = true) },
+                                        onFindEpisodeLinks = { ep -> viewModel.loadAndPlayEpisode(selMovie, ep, autoPlay = false) },
+                                        onCancelDownload = viewModel::cancelMovieDownload
                                     )
                                 } else {
                                     MoviesScreen(
@@ -310,39 +433,46 @@ private fun MxStudioRoot(
                                         onOpenMovie = viewModel::openMovieDetail,
                                         onSearchMovies = viewModel::searchMovies,
                                         onSyncDaily = viewModel::syncMoviesDaily,
-                                        onQueryDatabase = viewModel::queryMovieDatabase
+                                        onQueryDatabase = { cat, dec, gen, rating, sort, q, page ->
+                                            viewModel.queryMovieDatabase(cat, dec, gen, rating, sort, q, page)
+                                        }
                                     )
                                 }
                             }
 
-                            ActiveTab.VAULT -> VaultScreen(
-                                uiState = uiState,
-                                onSubmitPin = viewModel::submitVaultPin,
-                                onLockVault = viewModel::lockVaultNow,
-                                onChangePin = viewModel::changeVaultPin,
-                                onResetPin = viewModel::resetVaultPinToDefault,
-                                onPlayItem = { item -> viewModel.playMediaItem(item) },
-                                onMoveToVault = { ids -> viewModel.setItemsPrivate(ids, true) },
-                                onRestoreFromVault = { ids -> viewModel.setItemsPrivate(ids, false) },
-                                onDeleteItems = viewModel::deleteMediaItems
-                            )
+                            composable<VaultRoute> {
+                                VaultScreen(
+                                    uiState = uiState,
+                                    onSubmitPin = viewModel::submitVaultPin,
+                                    onLockVault = viewModel::lockVaultNow,
+                                    onChangePin = viewModel::changeVaultPin,
+                                    onResetPin = viewModel::resetVaultPinToDefault,
+                                    onPlayItem = { item -> viewModel.playMediaItem(item) },
+                                    onMoveToVault = { ids -> viewModel.setItemsPrivate(ids, true) },
+                                    onRestoreFromVault = { ids -> viewModel.setItemsPrivate(ids, false) },
+                                    onDeleteItems = viewModel::deleteMediaItems
+                                )
+                            }
 
-                            ActiveTab.SETTINGS -> SettingsScreen(
-                                uiState = uiState,
-                                onSetLanguage = viewModel::setAppLanguage,
-                                onUpdateSettings = viewModel::updateSettings,
-                                onConnectSafTree = viewModel::connectAndScanSafFolder,
-                                onRescanSafTree = viewModel::rescanConnectedFolder,
-                                onOpenAudioStudio = { viewModel.setShowAudioStudio(true) },
-                                onUpdateConnectivity = viewModel::updateConnectivitySettings,
-                                onRunDnsProbe = viewModel::runDnsProbe,
-                                onRunDiagnostic = viewModel::runUrlDiagnostic,
-                                onRunHealthSweep = viewModel::runHealthSweep,
-                                onClearLogs = viewModel::clearConnectivityLogs,
-                                onRefreshMirrors = viewModel::refreshMirrors,
-                                onConfigureMirror = viewModel::configureMirror,
-                                onSaveScraperConfig = viewModel::saveScraperConfig
-                            )
+                            composable<SettingsRoute> {
+                                SettingsScreen(
+                                    uiState = uiState,
+                                    onSetLanguage = viewModel::setAppLanguage,
+                                    onUpdateSettings = viewModel::updateSettings,
+                                    onConnectSafTree = viewModel::connectAndScanSafFolder,
+                                    onRescanSafTree = viewModel::rescanConnectedFolder,
+                                    onRequestMediaPermission = requestMediaPermissions,
+                                    onOpenAudioStudio = { viewModel.setShowAudioStudio(true) },
+                                    onUpdateConnectivity = viewModel::updateConnectivitySettings,
+                                    onRunDnsProbe = viewModel::runDnsProbe,
+                                    onRunDiagnostic = viewModel::runUrlDiagnostic,
+                                    onRunHealthSweep = viewModel::runHealthSweep,
+                                    onClearLogs = viewModel::clearConnectivityLogs,
+                                    onRefreshMirrors = viewModel::refreshMirrors,
+                                    onConfigureMirror = viewModel::configureMirror,
+                                    onSaveScraperConfig = viewModel::saveScraperConfig
+                                )
+                            }
                         }
                     }
 
@@ -404,7 +534,10 @@ private fun MxStudioRoot(
                 onAddToPlaylist = { playlistId, itemId -> viewModel.addItemsToPlaylist(playlistId, setOf(itemId)) },
                 onCreatePlaylist = { name, itemId -> viewModel.createPlaylist(name, listOf(itemId)) },
                 onOpenAudioStudio = { viewModel.setShowAudioStudio(true) },
-                onRequestPip = onRequestPip
+                onRequestPip = onRequestPip,
+                torrentState = uiState.torrentState,
+                onOpenTorrentExternally = viewModel::openActiveTorrentExternally,
+                onRetryTorrent = viewModel::retryActiveTorrent
             )
         }
 
@@ -438,9 +571,13 @@ private fun MxStudioRoot(
             )
         }
 
-        // In-App Torrent Streaming Buffer Dialog
+        // Fallback Torrent Buffer Dialog (only when full-screen PlayerScreen is not active)
         val tState = uiState.torrentState
-        if (tState.isActive && tState.phase != TorrentPhase.READY && tState.phase != TorrentPhase.IDLE) {
+        if ((uiState.activePlayerRequest == null || uiState.isMiniPlayer) &&
+            tState.isActive &&
+            tState.phase != TorrentPhase.READY &&
+            tState.phase != TorrentPhase.IDLE
+        ) {
             TorrentBufferingDialog(
                 state = tState,
                 onCancel = viewModel::cancelTorrentStream,
@@ -448,15 +585,15 @@ private fun MxStudioRoot(
             )
         }
 
-        // First-launch Media Folder Auto-Scan Prompt (Play-Policy compliant persistent SAF access)
+        // First-launch Media Permission Auto-Scan Prompt
         if (uiState.showStoragePermissionPrompt && uiState.activePlayerRequest == null) {
             AlertDialog(
                 onDismissRequest = viewModel::dismissStoragePermissionPrompt,
                 containerColor = MxSurface1,
-                title = { Text("Auto-Detect Media Folders", color = MxTextPrimary) },
+                title = { Text("Auto-Scan Videos & Music", color = MxTextPrimary) },
                 text = {
                     Text(
-                        text = "Android protects your storage from automatic full-disk scans. Choose your media folder once (e.g. Movies, Music, or Download) and MX Studio will automatically detect all videos, songs, and subtitles inside it on every launch.",
+                        text = "Allow media permission so MX Studio can automatically scan all videos and audio files on your device and organize them into folders. You can also pick a specific folder instead.",
                         color = MxTextSecondary
                     )
                 },
@@ -464,25 +601,46 @@ private fun MxStudioRoot(
                     Button(
                         onClick = {
                             viewModel.dismissStoragePermissionPrompt()
-                            val rootHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                Uri.parse("content://com.android.externalstorage.documents/document/primary%3A")
-                            } else {
-                                null
-                            }
-                            startupSafTreeLauncher.launch(rootHint)
+                            requestMediaPermissions()
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MxAmberLight,
                             contentColor = MxCanvas
                         )
-                    ) { Text("Choose Media Folder") }
+                    ) { Text("Allow Media Access") }
                 },
                 dismissButton = {
-                    TextButton(onClick = viewModel::dismissStoragePermissionPrompt) {
-                        Text("Not Now", color = MxTextSecondary)
+                    Row {
+                        TextButton(
+                            onClick = {
+                                viewModel.dismissStoragePermissionPrompt()
+                                val rootHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    Uri.parse("content://com.android.externalstorage.documents/document/primary%3A")
+                                } else {
+                                    null
+                                }
+                                startupSafTreeLauncher.launch(rootHint)
+                            }
+                        ) {
+                            Text("Choose Folder", color = MxTextPrimary)
+                        }
+                        TextButton(onClick = viewModel::dismissStoragePermissionPrompt) {
+                            Text("Not Now", color = MxTextSecondary)
+                        }
                     }
                 }
             )
         }
+    }
+}
+
+private fun requiredMediaPermissions(): Array<String> {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        arrayOf(
+            Manifest.permission.READ_MEDIA_VIDEO,
+            Manifest.permission.READ_MEDIA_AUDIO
+        )
+    } else {
+        arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 }

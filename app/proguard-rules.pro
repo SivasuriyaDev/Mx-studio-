@@ -13,6 +13,9 @@
 # Keep libtorrent4j & SWIG JNI bindings intact under R8
 -keep class org.libtorrent4j.** { *; }
 -keep interface org.libtorrent4j.** { *; }
+-keepclasseswithmembernames class org.libtorrent4j.** {
+    native <methods>;
+}
 -dontwarn org.libtorrent4j.**
 
 # Keep Media3 / ExoPlayer & OkHttp & Jsoup essentials

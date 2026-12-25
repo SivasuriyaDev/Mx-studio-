@@ -113,10 +113,20 @@ fun MusicScreen(
     var showHiddenDrawer by remember { mutableStateOf(false) }
     var selectedMusicFolder by remember { mutableStateOf<String?>(null) }
 
-    if (selectedMusicFolder != null) {
-        BackHandler { selectedMusicFolder = null }
-    } else if (showHiddenDrawer) {
-        BackHandler { showHiddenDrawer = false }
+    BackHandler(
+        enabled = selectedMusicFolder != null ||
+            showHiddenDrawer ||
+            searchQuery.isNotBlank() ||
+            selectedPlaylistId != null ||
+            filterMode != MusicFilterMode.ALL_FOLDERS
+    ) {
+        when {
+            selectedMusicFolder != null -> selectedMusicFolder = null
+            showHiddenDrawer -> showHiddenDrawer = false
+            searchQuery.isNotBlank() -> searchQuery = ""
+            selectedPlaylistId != null -> selectedPlaylistId = null
+            filterMode != MusicFilterMode.ALL_FOLDERS -> filterMode = MusicFilterMode.ALL_FOLDERS
+        }
     }
 
     val (filteredTracks, hiddenCount) = remember(

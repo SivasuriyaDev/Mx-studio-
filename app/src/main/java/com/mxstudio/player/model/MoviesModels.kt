@@ -115,7 +115,19 @@ data class MovieStreamOption(
     val isMultiHopAdLink: Boolean = false,
     val sourceHops: List<String> = emptyList(),
     val blockedByCaptcha: Boolean = false,
-    val fallbackOpenUrl: String? = null
+    val fallbackOpenUrl: String? = null,
+    val season: Int? = null,
+    val episode: Int? = null,
+    val episodeEnd: Int? = null,
+    val attachmentTag: String? = null
+)
+
+data class SeriesSeasonInfo(
+    val season: Int,
+    val label: String,
+    val episodeCount: Int,
+    val readyLinksCount: Int = 0,
+    val hasSeasonPack: Boolean = false
 )
 
 data class SeriesEpisodeOption(
@@ -127,7 +139,19 @@ data class SeriesEpisodeOption(
     val sizeLabel: String? = null,
     val qualityLabel: String,
     val audioLabel: String,
-    val stream: MovieStreamOption
+    val stream: MovieStreamOption,
+    val streams: List<MovieStreamOption> = emptyList(),
+    val linkCount: Int = 0,
+    val hasDirectStream: Boolean = false,
+    val hasTorrent: Boolean = false,
+    val seasonLabel: String? = null
+)
+
+data class SeriesEpisodesResult(
+    val seasonNumbers: List<Int>,
+    val seasonInfos: List<SeriesSeasonInfo>,
+    val episodes: List<SeriesEpisodeOption>,
+    val allStreams: List<MovieStreamOption>
 )
 
 data class MirrorStatusItem(

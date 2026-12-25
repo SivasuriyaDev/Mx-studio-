@@ -13,8 +13,11 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import com.mxstudio.player.data.DownloadPhase
+import com.mxstudio.player.data.DownloadTaskState
 import com.mxstudio.player.data.LibraryPersistence
 import com.mxstudio.player.data.LibraryStateUtils
+import com.mxstudio.player.data.MediaDownloadManager
 import com.mxstudio.player.data.MovieProgressRecord
 import com.mxstudio.player.data.PersistedAppState
 import com.mxstudio.player.data.SafMediaScanner
@@ -44,6 +47,7 @@ import com.mxstudio.player.model.PlayerSettings
 import com.mxstudio.player.model.RepeatMode
 import com.mxstudio.player.model.ScraperConfigPayload
 import com.mxstudio.player.model.SeriesEpisodeOption
+import com.mxstudio.player.model.SeriesSeasonInfo
 import com.mxstudio.player.model.SortField
 import com.mxstudio.player.model.SubtitleTrack
 import com.mxstudio.player.model.TestSignalType
@@ -87,7 +91,7 @@ data class MxUiState(
     val selectedPlaylistId: String? = null,
     val activePlayerRequest: PlayerLaunchRequest? = null,
     val isMiniPlayer: Boolean = false,
-    val backgroundPlayEnabled: Boolean = true,
+    val backgroundPlayEnabled: Boolean = false,
     val showAudioStudio: Boolean = false,
     val activeTestSignal: TestSignalType? = null,
     val showStreamUrlDialog: Boolean = false,
@@ -110,6 +114,7 @@ data class MxUiState(
     val selectedMovie: MovieCatalogItem? = null,
     val movieTrailers: List<MovieTrailerItem> = emptyList(),
     val movieSeasons: List<Int> = emptyList(),
+    val movieSeasonDetails: List<SeriesSeasonInfo> = emptyList(),
     val movieEpisodes: List<SeriesEpisodeOption> = emptyList(),
     val movieStreams: List<MovieStreamOption> = emptyList(),
     val movieDetailLoading: Boolean = false,
@@ -123,6 +128,7 @@ data class MxUiState(
     val inlineTrailerUseEmbedFallback: Boolean = false,
     val downloadingStreamId: String? = null,
     val queuedDownloadIds: Set<String> = emptySet(),
+    val activeDownloads: Map<String, DownloadTaskState> = emptyMap(),
     val dbQueryResult: DatabaseQueryResult? = null,
     val dbQueryLoading: Boolean = false,
     val movieSearchQuery: String = "",
@@ -139,6 +145,7 @@ data class MxUiState(
     val mirrorsRefreshing: Boolean = false,
     val scraperConfig: ScraperConfigPayload = ScraperConfigPayload(),
     // Feedback & External Intents
+    val hasMediaPermission: Boolean = false,
     val showStoragePermissionPrompt: Boolean = false,
     val torrentState: TorrentStreamState = TorrentStreamState(),
     val pendingExternalUri: String? = null,
@@ -169,9 +176,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lastLaunchedTrailer: MovieTrailerItem? = null
     private var mediaControllerFuture: ListenableFuture<MediaController>? = null
     private val torrentEngine = TorrentStreamEngine.getInstance(appContext)
+    private val downloadManager = MediaDownloadManager.getInstance(appContext)
     private var torrentObserverJob: Job? = null
+    private var lastTorrentLaunch: TorrentLaunchRequest? = null
     private var saveStateJob: Job? = null
+    private var storageScanJob: Job? = null
     private val promptPrefs by lazy { appContext.getSharedPreferences("mx_ui_prompts_v1", Context.MODE_PRIVATE) }
+
+    private data class TorrentLaunchRequest(
+        val movie: MovieCatalogItem?,
+        val stream: MovieStreamOption,
+        val allCandidates: List<MovieStreamOption>,
+        val episodeCode: String?,
+        val displayTitleOverride: String?
+    )
 
     private val _uiState = MutableStateFlow(MxUiState())
     val uiState: StateFlow<MxUiState> = _uiState.asStateFlow()
@@ -186,8 +204,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         storedPinHash = pinHash
         val lockout = VaultSecurity.readLockoutState(appContext)
 
+        val hasMediaPerm = SafMediaScanner.hasMediaPermission(appContext)
         val promptDismissed = promptPrefs.getBoolean("storage_prompt_dismissed", false)
-        val shouldPromptStorage = loaded.connectedTreeUri.isNullOrBlank() && !promptDismissed
+        val shouldPromptStorage = !hasMediaPerm && loaded.connectedTreeUri.isNullOrBlank() && !promptDismissed
 
         _uiState.value = MxUiState(
             persisted = loaded,
@@ -198,6 +217,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             connectivityLogs = ConnectivityRepository.getLogs(),
             mirrorsStatus = MoviesRepository.getMirrorsStatus(appContext),
             scraperConfig = MoviesRepository.getScraperConfig(appContext),
+            hasMediaPermission = hasMediaPerm,
             showStoragePermissionPrompt = shouldPromptStorage
         )
 
@@ -217,6 +237,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         loadLiveTv(forceRefresh = false)
         loadMoviesHome(forceRefresh = false)
+        viewModelScope.launch {
+            downloadManager.downloads.collect { map ->
+                val completed = map.values.filter { it.phase == DownloadPhase.COMPLETED }.map { it.streamId }.toSet()
+                val resolving = map.values.firstOrNull { it.phase == DownloadPhase.RESOLVING }?.streamId
+                _uiState.update { st ->
+                    st.copy(
+                        activeDownloads = map,
+                        downloadingStreamId = resolving,
+                        queuedDownloadIds = st.queuedDownloadIds + completed
+                    )
+                }
+            }
+        }
     }
 
     private fun bindPlayerNotificationCallbacks() {
@@ -338,7 +371,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 activeTab = tab,
-                selectedFolderName = if (tab != ActiveTab.FOLDERS) null else it.selectedFolderName
+                selectedFolderName = if (tab != ActiveTab.FOLDERS) null else it.selectedFolderName,
+                vaultUnlocked = if (tab != ActiveTab.VAULT && it.vaultUnlocked) false else it.vaultUnlocked
             )
         }
     }
@@ -365,7 +399,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(vaultUnlocked = false) }
         }
         val req = _uiState.value.activePlayerRequest
-        if (req != null && !_uiState.value.backgroundPlayEnabled) {
+        if (req != null && (req.item.kind == MediaKind.VIDEO || !_uiState.value.backgroundPlayEnabled)) {
             playerController.setPlayWhenReady(false)
         }
     }
@@ -379,6 +413,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         candidateStreams: List<MovieStreamOption> = emptyList(),
         candidateIndex: Int = 0
     ) {
+        val srcUrl = item.sourceUrl?.trim().orEmpty()
+        if (!srcUrl.startsWith("http://127.0.0.1:", ignoreCase = true) &&
+            !srcUrl.startsWith("http://localhost:", ignoreCase = true) &&
+            _uiState.value.torrentState.isActive
+        ) {
+            cancelTorrentStream()
+        }
         val st = _uiState.value.persisted
         val latest = st.libraryItems.firstOrNull { it.id == item.id } ?: item
         val startSec = when {
@@ -586,7 +627,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openStreamUrl(url: String, customTitle: String? = null) {
         val trimmed = url.trim()
-        val isTorrentLink = isTorrentUrl(trimmed)
+        val isRawInfoHash = Regex("^([A-Fa-f0-9]{40}|[A-Za-z2-7]{32})$").matches(trimmed)
+        val isTorrentLink = isRawInfoHash || isTorrentUrl(trimmed)
+        if (trimmed.startsWith("file://", ignoreCase = true) &&
+            MxPlayerController.isDisallowedPrivateFileUri(appContext, Uri.parse(trimmed))
+        ) {
+            showToast("Blocked access to restricted internal file path")
+            return
+        }
         if (!isTorrentLink && !ConnectivityRepository.isPublicHttpUrl(trimmed) && !trimmed.startsWith("content://") && !trimmed.startsWith("file://")) {
             showToast("Enter a valid http(s)://, magnet:, or .torrent URL")
             return
@@ -594,11 +642,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showStreamUrlDialog = false) }
         if (isTorrentLink) {
             val cleanTitle = customTitle?.takeIf { it.isNotBlank() }
-                ?: trimmed.substringAfterLast('/').substringBefore('?').takeIf { !trimmed.startsWith("magnet:", true) && it.isNotBlank() }
+                ?: trimmed.substringAfterLast('/').substringBefore('?').takeIf {
+                    !trimmed.startsWith("magnet:", true) && !isRawInfoHash && it.isNotBlank()
+                }
                 ?: "Torrent Stream"
             updatePersisted { st ->
                 st.copy(savedStreamUrls = (listOf(trimmed) + st.savedStreamUrls).distinct().take(12))
             }
+            val normalizedMagnet = if (trimmed.startsWith("magnet:", true) || isRawInfoHash) {
+                TorrentStreamEngine.normalizeMagnetOrHash(trimmed, cleanTitle)
+            } else null
             val syntheticStream = MovieStreamOption(
                 id = "torrent-url-${Integer.toHexString(trimmed.hashCode())}",
                 title = cleanTitle,
@@ -607,9 +660,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sourceAddon = "Torrent URL",
                 qualityLabel = "Auto",
                 audioLabel = "Original",
-                magnetUri = if (trimmed.startsWith("magnet:", true)) trimmed else null,
+                magnetUri = normalizedMagnet,
                 pendingResolveUrl = if (trimmed.startsWith("http", true)) trimmed else null,
-                infoHash = if (trimmed.startsWith("magnet:", true)) TorrentStreamEngine.extractInfoHashFromMagnet(trimmed) else null,
+                infoHash = when {
+                    isRawInfoHash -> trimmed.lowercase(Locale.US)
+                    trimmed.startsWith("magnet:", true) -> TorrentStreamEngine.extractInfoHashFromMagnet(trimmed)
+                    else -> null
+                },
                 isTorrentFile = true
             )
             startInAppTorrentStream(
@@ -681,6 +738,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun handleExternalContentUri(uri: Uri) {
+        if (MxPlayerController.isDisallowedPrivateFileUri(appContext, uri)) {
+            showToast("Blocked access to restricted internal file path")
+            return
+        }
         viewModelScope.launch {
             val imported = SafMediaScanner.importPickedUris(appContext, listOf(uri))
             val first = imported.firstOrNull() ?: return@launch
@@ -757,6 +818,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showStoragePermissionPrompt = false) }
     }
 
+    fun onMediaPermissionGranted(silent: Boolean = false) {
+        promptPrefs.edit().putBoolean("storage_prompt_dismissed", true).apply()
+        _uiState.update { it.copy(hasMediaPermission = true, showStoragePermissionPrompt = false) }
+        val extraTree = _uiState.value.persisted.connectedTreeUri?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+        scanAllAccessibleMedia(extraTreeUri = extraTree, silent = silent)
+    }
+
+    fun syncMediaPermissionState() {
+        val granted = SafMediaScanner.hasMediaPermission(appContext)
+        val wasGranted = _uiState.value.hasMediaPermission
+        if (granted && !wasGranted) {
+            onMediaPermissionGranted(silent = false)
+        } else if (granted != wasGranted) {
+            _uiState.update { it.copy(hasMediaPermission = granted) }
+        }
+    }
+
     fun connectAndScanSafFolder(treeUri: Uri) {
         runCatching {
             appContext.contentResolver.takePersistableUriPermission(
@@ -779,25 +857,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun scanAllAccessibleMedia(extraTreeUri: Uri? = null, silent: Boolean = false) {
-        viewModelScope.launch {
+        if (silent && storageScanJob?.isActive == true) return
+        storageScanJob?.cancel()
+        storageScanJob = viewModelScope.launch {
             if (!silent) {
                 _uiState.update { it.copy(scanningStorage = true, scanStatusText = "Auto-detecting videos & songs...") }
             }
-            val scanned = SafMediaScanner.scanAllAccessibleMedia(appContext, extraTreeUri)
-            if (scanned.isNotEmpty()) {
-                val before = _uiState.value.persisted.libraryItems.size
-                mergeImportedItems(scanned)
-                val addedCount = (_uiState.value.persisted.libraryItems.size - before).coerceAtLeast(0)
-                if (!silent) {
-                    showToast("Detected ${scanned.size} video & audio file(s)")
-                } else if (addedCount > 0) {
-                    showToast("Auto-detected $addedCount new media file(s)")
+            try {
+                val scanned = SafMediaScanner.scanAllAccessibleMedia(appContext, extraTreeUri)
+                if (scanned.isNotEmpty()) {
+                    val before = _uiState.value.persisted.libraryItems.size
+                    mergeImportedItems(scanned)
+                    val addedCount = (_uiState.value.persisted.libraryItems.size - before).coerceAtLeast(0)
+                    if (!silent) {
+                        showToast("Detected ${scanned.size} video & audio file(s)")
+                    } else if (addedCount > 0) {
+                        showToast("Auto-detected $addedCount new media file(s)")
+                    }
+                } else if (!silent) {
+                    showToast("No videos or songs found yet — connect your media folder")
                 }
-            } else if (!silent) {
-                showToast("No videos or songs found yet — connect your media folder")
-            }
-            if (!silent) {
-                _uiState.update { it.copy(scanningStorage = false, scanStatusText = null) }
+            } finally {
+                if (!silent) {
+                    _uiState.update { it.copy(scanningStorage = false, scanStatusText = null) }
+                }
             }
         }
     }
@@ -1141,6 +1224,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun queryMovieDatabase(
         category: String = "all",
         decade: String = "all",
+        genre: String = "all",
         minRating: Double = 0.0,
         sort: String = "newest",
         query: String = "",
@@ -1152,6 +1236,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 context = appContext,
                 category = category,
                 decade = decade,
+                genre = genre,
                 minRating = minRating,
                 sort = sort,
                 query = query,
@@ -1188,6 +1273,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 selectedMovie = movie,
                 movieTrailers = emptyList(),
                 movieSeasons = emptyList(),
+                movieSeasonDetails = emptyList(),
                 movieEpisodes = emptyList(),
                 movieStreams = emptyList(),
                 selectedEpisodeId = null,
@@ -1217,11 +1303,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     trailerPrefetchDeferred = deferred
                 }
             }
-            if (movie.isSeries) {
-                val (seasons, episodes) = MoviesRepository.getSeriesEpisodes(movie, appContext)
-                _uiState.update { it.copy(movieSeasons = seasons, movieEpisodes = episodes) }
+            val streams = if (movie.isSeries) {
+                val epResult = MoviesRepository.getSeriesEpisodes(movie, appContext)
+                _uiState.update {
+                    it.copy(
+                        movieSeasons = epResult.seasonNumbers,
+                        movieSeasonDetails = epResult.seasonInfos,
+                        movieEpisodes = epResult.episodes,
+                        movieStreams = epResult.allStreams
+                    )
+                }
+                if (epResult.allStreams.isNotEmpty()) {
+                    epResult.allStreams
+                } else {
+                    val firstEp = epResult.episodes.firstOrNull()
+                    MoviesRepository.getStreams(appContext, movie, firstEp?.season ?: 1, firstEp?.episode ?: 1)
+                }
+            } else {
+                MoviesRepository.getStreams(appContext, movie, 0, 0)
             }
-            val streams = MoviesRepository.getStreams(appContext, movie, 0, 0)
             trailersDeferred.join()
             _uiState.update { it.copy(movieStreams = streams, movieDetailLoading = false) }
         }
@@ -1233,6 +1333,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 selectedMovie = null,
+                movieSeasonDetails = emptyList(),
                 selectedEpisodeId = null,
                 episodeStreamsLoading = false,
                 inlineTrailer = null,
@@ -1343,32 +1444,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadAndPlayEpisode(movie: MovieCatalogItem, ep: SeriesEpisodeOption, autoPlay: Boolean = true) {
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    selectedEpisodeId = ep.id,
-                    episodeStreamsLoading = true
-                )
-            }
-            val fetched = MoviesRepository.getStreams(appContext, movie, ep.season, ep.episode)
             val epHasRealLink = !ep.stream.directUrl.isNullOrBlank() ||
                 !ep.stream.pendingResolveUrl.isNullOrBlank() ||
+                !ep.stream.infoHash.isNullOrBlank() ||
+                !ep.stream.magnetUri.isNullOrBlank() ||
                 !ep.stream.fallbackOpenUrl.isNullOrBlank()
-            val merged = buildList {
-                if (epHasRealLink && fetched.none {
-                        (!it.directUrl.isNullOrBlank() && it.directUrl == ep.stream.directUrl) ||
-                            (!it.pendingResolveUrl.isNullOrBlank() && it.pendingResolveUrl == ep.stream.pendingResolveUrl)
-                    }
-                ) {
-                    add(ep.stream)
-                }
-                addAll(fetched)
+
+            val cachedEpStreams = ep.streams.ifEmpty {
+                if (epHasRealLink) listOf(ep.stream) else emptyList()
             }
-            _uiState.update {
-                it.copy(
-                    movieStreams = if (merged.isNotEmpty()) merged else it.movieStreams,
+
+            _uiState.update { st ->
+                st.copy(
+                    selectedEpisodeId = ep.id,
+                    episodeStreamsLoading = cachedEpStreams.isEmpty() || !autoPlay,
+                    movieStreams = if (cachedEpStreams.isNotEmpty()) cachedEpStreams else st.movieStreams
+                )
+            }
+
+            // If user tapped Play and we already have a ready link, launch immediately or refresh when needed
+            val merged = if (autoPlay && cachedEpStreams.isNotEmpty()) {
+                cachedEpStreams
+            } else {
+                val fetched = MoviesRepository.getStreams(appContext, movie, ep.season, ep.episode)
+                val seen = HashSet<String>()
+                (cachedEpStreams + fetched).filter { s ->
+                    seen.add("${s.directUrl}|${s.pendingResolveUrl}|${s.infoHash}|${s.magnetUri}|${s.title}")
+                }
+            }
+
+            _uiState.update { st ->
+                val updatedEps = if (merged.isNotEmpty()) {
+                    st.movieEpisodes.map { cur ->
+                        if (cur.id == ep.id) {
+                            val top = merged.first()
+                            cur.copy(
+                                stream = top,
+                                streams = merged,
+                                linkCount = merged.size,
+                                qualityLabel = top.qualityLabel,
+                                audioLabel = top.audioLabel,
+                                sizeLabel = top.sizeLabel ?: cur.sizeLabel,
+                                hasDirectStream = merged.any { !it.isTorrentFile && !isTorrentUrl(it.directUrl) && !isTorrentUrl(it.pendingResolveUrl) },
+                                hasTorrent = merged.any { isTorrentStream(it) }
+                            )
+                        } else cur
+                    }
+                } else st.movieEpisodes
+                val updatedSeasonDetails = st.movieSeasonDetails.map { info ->
+                    val epsInSeason = updatedEps.filter { it.season == info.season }
+                    info.copy(readyLinksCount = epsInSeason.count { it.linkCount > 0 })
+                }
+                st.copy(
+                    movieEpisodes = updatedEps,
+                    movieSeasonDetails = updatedSeasonDetails,
+                    movieStreams = if (merged.isNotEmpty()) merged else st.movieStreams,
                     episodeStreamsLoading = false
                 )
             }
+
             if (autoPlay) {
                 val playable = merged.firstOrNull {
                     !it.isTorrentFile && !it.directUrl.isNullOrBlank() && !isTorrentUrl(it.directUrl)
@@ -1392,88 +1526,172 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     showToast("No direct stream found for ${ep.label}. Try another mirror or refresh mirrors in Settings.")
                 }
+            } else if (merged.isEmpty()) {
+                showToast("No links found yet for S${ep.season.toString().padStart(2, '0')}E${ep.episode.toString().padStart(2, '0')}")
             }
         }
     }
 
+    fun cancelMovieDownload(streamId: String) {
+        downloadManager.cancelDownload(streamId)
+        showToast("Download cancelled")
+    }
+
     fun downloadMovieStream(movie: MovieCatalogItem, stream: MovieStreamOption) {
-        if (_uiState.value.downloadingStreamId != null) return
+        val current = _uiState.value.activeDownloads[stream.id]
+        if (current != null && (current.phase == DownloadPhase.RESOLVING || current.phase == DownloadPhase.DOWNLOADING)) {
+            cancelMovieDownload(stream.id)
+            return
+        }
         if (isTorrentStream(stream)) {
             showToast("Tap Play to stream this torrent in-app")
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(downloadingStreamId = stream.id) }
+            val baseTitle = "${movie.name} · ${stream.qualityLabel}"
+            downloadManager.markResolving(stream.id, baseTitle)
             var finalUrl = stream.directUrl
             var cookie: String? = null
             var referer = stream.referer
+            var origin: String? = null
             var userAgent = stream.userAgent
             var resolvedFilename = stream.filename
 
             if (finalUrl.isNullOrBlank() || stream.needsResolve) {
                 val toResolve = stream.pendingResolveUrl ?: stream.directUrl ?: stream.fallbackOpenUrl
                 if (!toResolve.isNullOrBlank()) {
+                    if (isTorrentUrl(toResolve)) {
+                        downloadManager.markFailed(stream.id, baseTitle, "Torrent link — tap Play to stream in-app")
+                        showToast("Tap Play to stream this torrent in-app")
+                        return@launch
+                    }
                     val res = StreamExtractor.resolveDirectLink(toResolve, stream.referer)
                     if (res.ok && !res.finalUrl.isNullOrBlank()) {
                         finalUrl = res.finalUrl
                         cookie = res.cookie
                         referer = res.referer ?: referer
+                        origin = res.origin ?: origin
                         userAgent = res.userAgent ?: userAgent
                         resolvedFilename = res.filename ?: resolvedFilename
                     } else if (res.blockedByCaptcha) {
-                        _uiState.update { it.copy(downloadingStreamId = null) }
+                        downloadManager.markFailed(stream.id, baseTitle, "Host requires CAPTCHA verification")
                         showToast("Source requires CAPTCHA; try another direct link")
                         return@launch
                     }
                 }
+            } else if (ConnectivityRepository.isPublicHttpUrl(finalUrl) && !isTorrentUrl(finalUrl)) {
+                // Pre-flight check pre-populated URLs (handles redirects, 403/401, HTML wrappers, and JSON endpoints)
+                val verified = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val reqHeaders = LinkedHashMap<String, String>()
+                        reqHeaders["Range"] = "bytes=0-511"
+                        referer?.takeIf { it.isNotBlank() }?.let { ref ->
+                            reqHeaders["Referer"] = ref
+                            ConnectivityRepository.deriveOrigin(ref)?.let { reqHeaders["Origin"] = it }
+                        }
+                        ConnectivityRepository.getMergedCookieHeader(finalUrl, referer)?.let {
+                            reqHeaders["Cookie"] = it
+                        }
+                        ConnectivityRepository.executeManualRequest("GET", finalUrl!!, reqHeaders, timeoutMs = 4500).use { resp ->
+                            val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+                            val bodyPrefix = if ("text/" in ct || "json" in ct || "html" in ct) {
+                                resp.body?.string()?.take(2048).orEmpty()
+                            } else ""
+                            Triple(resp.code, ct, bodyPrefix to resp.header("Location"))
+                        }
+                    }.getOrNull()
+                }
+                if (verified != null) {
+                    val (code, ct, pair) = verified
+                    val (prefix, loc) = pair
+                    val isManifest = prefix.trimStart().startsWith("#EXTM3U", ignoreCase = true)
+                    val needsReResolve = code == 401 || code == 403 || code in 300..399 ||
+                        (!isManifest && ("text/html" in ct || "application/json" in ct || "text/plain" in ct))
+                    if (needsReResolve) {
+                        val target = if (code in 300..399 && !loc.isNullOrBlank()) {
+                            runCatching { java.net.URI.create(finalUrl).resolve(loc).toString() }.getOrDefault(finalUrl!!)
+                        } else finalUrl!!
+                        val res = StreamExtractor.resolveDirectLink(target, referer ?: finalUrl)
+                        if (res.ok && !res.finalUrl.isNullOrBlank()) {
+                            finalUrl = res.finalUrl
+                            cookie = res.cookie
+                            referer = res.referer ?: referer
+                            origin = res.origin ?: origin
+                            userAgent = res.userAgent ?: userAgent
+                            resolvedFilename = res.filename ?: resolvedFilename
+                        } else if (res.blockedByCaptcha) {
+                            downloadManager.markFailed(stream.id, baseTitle, "Host requires CAPTCHA verification")
+                            showToast("Source requires CAPTCHA; try another direct link")
+                            return@launch
+                        } else if (code == 401 || code == 403 || "text/html" in ct || "application/json" in ct) {
+                            finalUrl = null
+                        }
+                    }
+                }
             }
 
-            _uiState.update { it.copy(downloadingStreamId = null) }
             val url = finalUrl
             if (url.isNullOrBlank() || !ConnectivityRepository.isPublicHttpUrl(url)) {
-                showToast("Direct download URL unavailable for this mirror")
+                val msg = "Direct download link unavailable on this mirror — try another server"
+                downloadManager.markFailed(stream.id, baseTitle, msg)
+                showToast(msg)
                 return@launch
             }
             val lowUrl = url.lowercase(Locale.US)
-            if (".m3u8" in lowUrl || ".mpd" in lowUrl) {
-                showToast("HLS/DASH stream cannot be downloaded directly — tap Play to watch")
+            if (".mpd" in lowUrl) {
+                val msg = "DASH stream cannot be downloaded directly — try another mirror"
+                downloadManager.markFailed(stream.id, baseTitle, msg)
+                showToast(msg)
                 return@launch
             }
 
-            val baseName = (resolvedFilename ?: "${movie.name}_${stream.qualityLabel}")
-                .replace(Regex("[^A-Za-z0-9._ -]"), "_")
-                .replace(Regex("\\s+"), "_")
-                .trim('_')
-                .ifBlank { "MXStudio_Video" }
-            val hasExt = Regex("\\.(mp4|mkv|webm|mov|m4v|avi|ts)$", RegexOption.IGNORE_CASE).containsMatchIn(baseName)
-            val urlExt = Regex("\\.(mp4|mkv|webm|mov|m4v|avi|ts)(?:[?#]|$)", RegexOption.IGNORE_CASE)
-                .find(lowUrl)?.groupValues?.getOrNull(1)
-            val safeName = if (hasExt) baseName else "$baseName.${urlExt ?: "mp4"}"
-
-            val enqueued = runCatching {
-                val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                val req = DownloadManager.Request(Uri.parse(ConnectivityRepository.sanitizeUrl(url)))
-                    .setTitle(safeName)
-                    .setDescription("${movie.name} · ${stream.qualityLabel}")
-                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    .setAllowedOverMetered(true)
-                    .setAllowedOverRoaming(true)
-                if (!referer.isNullOrBlank()) req.addRequestHeader("Referer", referer)
-                if (!cookie.isNullOrBlank()) req.addRequestHeader("Cookie", cookie)
-                req.addRequestHeader("User-Agent", userAgent ?: ConnectivityRepository.DESKTOP_BROWSER_UA)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "MXStudio/$safeName")
-                } else {
-                    req.setDestinationInExternalFilesDir(appContext, Environment.DIRECTORY_DOWNLOADS, safeName)
-                }
-                dm.enqueue(req)
-            }
-            if (enqueued.isSuccess) {
-                _uiState.update { it.copy(queuedDownloadIds = it.queuedDownloadIds + stream.id) }
-                showToast("Downloading $safeName to Downloads")
+            val fallbackExt = if (".m3u8" in lowUrl || "/hls/" in lowUrl) {
+                "ts"
             } else {
-                showToast("Failed to start download: ${enqueued.exceptionOrNull()?.message ?: "error"}")
+                Regex("\\.(mp4|mkv|webm|mov|m4v|avi|ts)(?:[?#]|$)", RegexOption.IGNORE_CASE)
+                    .find(lowUrl)?.groupValues?.getOrNull(1)?.lowercase(Locale.US) ?: "mp4"
             }
+            val safeName = MediaDownloadManager.sanitizeFileName(
+                rawName = resolvedFilename ?: "${movie.name}_${stream.qualityLabel}",
+                fallbackExt = fallbackExt
+            )
+
+            val resolvedOrigin = origin
+                ?: ConnectivityRepository.deriveOrigin(referer)
+                ?: if (".m3u8" in lowUrl || "/hls/" in lowUrl ||
+                    stream.sourceAddon.contains("NetMirror", ignoreCase = true)
+                ) {
+                    ConnectivityRepository.deriveOrigin(url)
+                } else null
+
+            showToast("Downloading $safeName to Downloads/MXStudio")
+            downloadManager.startDownload(
+                streamId = stream.id,
+                title = "${movie.name} (${stream.qualityLabel})",
+                rawUrl = url,
+                suggestedFileName = safeName,
+                qualityLabel = stream.qualityLabel,
+                audioLabel = stream.audioLabel,
+                referer = referer,
+                origin = resolvedOrigin,
+                cookie = cookie,
+                userAgent = userAgent,
+                thumbnailUrl = movie.posterUrl ?: movie.backgroundUrl,
+                onCompleted = { mediaItem, savedName ->
+                    updatePersisted(saveNow = true) { st ->
+                        val nextLib = if (st.libraryItems.any { it.id == mediaItem.id || it.sourceUrl == mediaItem.sourceUrl }) {
+                            st.libraryItems
+                        } else {
+                            listOf(mediaItem) + st.libraryItems
+                        }
+                        st.copy(libraryItems = nextLib)
+                    }
+                    showToast("Downloaded $savedName · Available in Folders → Downloads")
+                },
+                onFailed = { errMsg ->
+                    showToast("Download failed: $errMsg")
+                }
+            )
         }
     }
 
@@ -1506,12 +1724,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openActiveTorrentExternally() {
         val magnet = _uiState.value.torrentState.magnetFallbackUri
-        cancelTorrentStream()
+        closePlayerCompletely()
         if (!magnet.isNullOrBlank()) {
             _uiState.update { it.copy(pendingExternalUri = magnet) }
         } else {
             showToast("No external magnet URI available for this stream")
         }
+    }
+
+    fun retryActiveTorrent() {
+        val last = lastTorrentLaunch ?: return
+        startInAppTorrentStream(
+            movie = last.movie,
+            stream = last.stream,
+            allCandidates = last.allCandidates,
+            episodeCode = last.episodeCode,
+            displayTitleOverride = last.displayTitleOverride
+        )
     }
 
     private fun startInAppTorrentStream(
@@ -1521,8 +1750,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         episodeCode: String?,
         displayTitleOverride: String?
     ) {
+        lastTorrentLaunch = TorrentLaunchRequest(
+            movie = movie,
+            stream = stream,
+            allCandidates = allCandidates,
+            episodeCode = episodeCode,
+            displayTitleOverride = displayTitleOverride
+        )
         closeInlineTrailer()
-        playerController.stopPlayback()
+        playerController.resetSnapshotForPendingStream()
         torrentObserverJob?.cancel()
 
         val selectedEp = if (episodeCode == null && _uiState.value.selectedEpisodeId != null) {
@@ -1536,57 +1772,110 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ?: movie?.name
             ?: stream.title
 
-        val magnetOrHash = stream.magnetUri?.takeIf { it.isNotBlank() }
-            ?: stream.infoHash?.takeIf { it.isNotBlank() }
-            ?: stream.pendingResolveUrl?.takeIf { it.startsWith("magnet:", true) }
-        val torrentHttpUrl = stream.pendingResolveUrl?.takeIf {
+        val magnetOrHash = stream.magnetUri?.trim()?.takeIf { it.isNotBlank() }
+            ?: stream.infoHash?.trim()?.takeIf { it.isNotBlank() }
+            ?: stream.pendingResolveUrl?.trim()?.takeIf { it.startsWith("magnet:", true) }
+            ?: stream.directUrl?.trim()?.takeIf { it.startsWith("magnet:", true) }
+        val torrentHttpUrl = stream.pendingResolveUrl?.trim()?.takeIf {
             it.startsWith("http", true) && isTorrentUrl(it)
-        } ?: stream.directUrl?.takeIf {
+        } ?: stream.directUrl?.trim()?.takeIf {
             it.startsWith("http", true) && isTorrentUrl(it)
         }
 
-        val stateFlow = torrentEngine.startMagnetOrTorrent(
-            magnetOrHash = magnetOrHash,
-            torrentUrl = torrentHttpUrl,
-            referer = stream.referer,
+        val savedProg = if (movie != null && resolvedEpCode == null) {
+            _uiState.value.persisted.movieProgressMap[movie.id]
+        } else null
+        val idx = allCandidates.indexOfFirst { it.id == stream.id }.coerceAtLeast(0)
+        val mediaId = when {
+            movie != null && resolvedEpCode != null -> "movie-${movie.id}-ep-$resolvedEpCode"
+            movie != null -> "movie-${movie.id}"
+            else -> "torrent-${Integer.toHexString(title.hashCode())}"
+        }
+        val pendingItem = MediaItem(
+            id = mediaId,
             title = title,
-            preferredFileIdx = stream.fileIdx
+            artist = stream.providerName,
+            album = "${stream.qualityLabel} · ${stream.audioLabel} · In-App Torrent",
+            filename = stream.filename ?: "$title.mkv",
+            folder = movie?.catalogSource ?: "Torrent Streams",
+            kind = MediaKind.VIDEO,
+            resumeSec = savedProg?.resumeSec ?: 0.0,
+            resolution = stream.qualityLabel,
+            codec = stream.audioLabel,
+            thumbnailUrl = movie?.posterUrl ?: movie?.backgroundUrl,
+            sourceUrl = null
         )
+
+        // Immediately enter the integrated video player while torrent metadata/pieces load
+        _uiState.update {
+            it.copy(
+                activePlayerRequest = PlayerLaunchRequest(
+                    item = pendingItem,
+                    movieMeta = movie,
+                    candidateStreams = allCandidates,
+                    activeCandidateIndex = idx
+                ),
+                isMiniPlayer = false,
+                torrentState = TorrentStreamState(
+                    phase = TorrentPhase.FETCHING_METADATA,
+                    title = title,
+                    progressPercent = 0,
+                    magnetFallbackUri = magnetOrHash?.let { TorrentStreamEngine.normalizeMagnetOrHash(it, title) },
+                    isActive = true
+                )
+            )
+        }
+
+        val stateFlow = runCatching {
+            torrentEngine.startMagnetOrTorrent(
+                magnetOrHash = magnetOrHash,
+                torrentUrl = torrentHttpUrl,
+                referer = stream.referer,
+                title = title,
+                preferredFileIdx = stream.fileIdx,
+                preferredEpisodeCode = resolvedEpCode
+            )
+        }.getOrElse { err ->
+            _uiState.update {
+                it.copy(
+                    torrentState = TorrentStreamState(
+                        phase = TorrentPhase.ERROR,
+                        title = title,
+                        errorMessage = "Could not start torrent stream: ${err.message ?: "error"}",
+                        isActive = true
+                    )
+                )
+            }
+            return
+        }
 
         var launchedPlayback = false
         torrentObserverJob = viewModelScope.launch {
-            stateFlow.collect { tState ->
-                _uiState.update { it.copy(torrentState = tState) }
-                if (!launchedPlayback && tState.phase == TorrentPhase.READY && !tState.localStreamUrl.isNullOrBlank()) {
-                    launchedPlayback = true
-                    val savedProg = if (movie != null && resolvedEpCode == null) {
-                        _uiState.value.persisted.movieProgressMap[movie.id]
-                    } else null
-                    val idx = allCandidates.indexOfFirst { it.id == stream.id }.coerceAtLeast(0)
-                    val mediaId = when {
-                        movie != null && resolvedEpCode != null -> "movie-${movie.id}-ep-$resolvedEpCode"
-                        movie != null -> "movie-${movie.id}"
-                        else -> "torrent-${Integer.toHexString(title.hashCode())}"
+            runCatching {
+                stateFlow.collect { tState ->
+                    _uiState.update { it.copy(torrentState = tState) }
+                    if (!launchedPlayback && tState.phase == TorrentPhase.READY && !tState.localStreamUrl.isNullOrBlank()) {
+                        launchedPlayback = true
+                        val readyItem = pendingItem.copy(
+                            filename = tState.fileName.ifBlank { pendingItem.filename },
+                            sourceUrl = tState.localStreamUrl
+                        )
+                        playMediaItem(
+                            item = readyItem,
+                            movieMeta = movie,
+                            candidateStreams = allCandidates,
+                            candidateIndex = idx
+                        )
                     }
-                    val item = MediaItem(
-                        id = mediaId,
-                        title = title,
-                        artist = stream.providerName,
-                        album = "${stream.qualityLabel} · ${stream.audioLabel} · In-App Torrent",
-                        filename = tState.fileName.ifBlank { stream.filename ?: "$title.mkv" },
-                        folder = movie?.catalogSource ?: "Torrent Streams",
-                        kind = MediaKind.VIDEO,
-                        resumeSec = savedProg?.resumeSec ?: 0.0,
-                        resolution = stream.qualityLabel,
-                        codec = stream.audioLabel,
-                        thumbnailUrl = movie?.posterUrl ?: movie?.backgroundUrl,
-                        sourceUrl = tState.localStreamUrl
-                    )
-                    playMediaItem(
-                        item = item,
-                        movieMeta = movie,
-                        candidateStreams = allCandidates,
-                        candidateIndex = idx
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        torrentState = it.torrentState.copy(
+                            phase = TorrentPhase.ERROR,
+                            errorMessage = err.message ?: "Torrent stream interrupted",
+                            isActive = true
+                        )
                     )
                 }
             }
@@ -1604,12 +1893,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             startInAppTorrentStream(movie, stream, allCandidates, episodeCode, displayTitleOverride)
             return
         }
+        cancelTorrentStream()
         viewModelScope.launch {
             closeInlineTrailer()
             _uiState.update { it.copy(resolvingStreamId = stream.id) }
             var finalUrl = stream.directUrl
             var cookie: String? = null
             var referer = stream.referer
+            var origin: String? = null
             var userAgent = stream.userAgent
             var resolvedFilename = stream.filename
 
@@ -1626,12 +1917,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         finalUrl = res.finalUrl
                         cookie = res.cookie
                         referer = res.referer ?: referer
+                        origin = res.origin ?: origin
                         userAgent = res.userAgent ?: userAgent
                         resolvedFilename = res.filename ?: resolvedFilename
                     } else if (res.blockedByCaptcha) {
                         _uiState.update { it.copy(resolvingStreamId = null) }
                         showToast("Source requires CAPTCHA verification; try another stream")
                         return@launch
+                    }
+                }
+            } else if (ConnectivityRepository.isPublicHttpUrl(finalUrl) && !isTorrentUrl(finalUrl)) {
+                // Fast pre-flight check for pre-populated HTTP URLs (e.g. NetMirror CDN / playlist / HLS)
+                val verified = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val reqHeaders = LinkedHashMap<String, String>()
+                        reqHeaders["Range"] = "bytes=0-511"
+                        referer?.takeIf { it.isNotBlank() }?.let { ref ->
+                            reqHeaders["Referer"] = ref
+                            ConnectivityRepository.deriveOrigin(ref)?.let { reqHeaders["Origin"] = it }
+                        }
+                        ConnectivityRepository.getMergedCookieHeader(finalUrl, referer)?.let {
+                            reqHeaders["Cookie"] = it
+                        }
+                        ConnectivityRepository.executeManualRequest("GET", finalUrl!!, reqHeaders, timeoutMs = 3000).use { resp ->
+                            val ct = resp.header("Content-Type").orEmpty().lowercase()
+                            val bodyPrefix = if ("text/" in ct || "json" in ct || "html" in ct) {
+                                resp.body?.string()?.take(2048).orEmpty()
+                            } else ""
+                            Triple(resp.code, ct, bodyPrefix to resp.header("Location"))
+                        }
+                    }.getOrNull()
+                }
+                if (verified != null) {
+                    val (code, ct, pair) = verified
+                    val (prefix, loc) = pair
+                    val isManifest = prefix.trimStart().startsWith("#EXTM3U", ignoreCase = true)
+                    val isBlockedOrWrapper = code == 401 || code == 403 || code in 300..399 ||
+                        (!isManifest && ("text/html" in ct || "application/json" in ct || "text/plain" in ct))
+                    if (isBlockedOrWrapper) {
+                        val candidateToResolve = if (code in 300..399 && !loc.isNullOrBlank()) {
+                            runCatching { java.net.URI.create(finalUrl).resolve(loc).toString() }.getOrDefault(finalUrl!!)
+                        } else finalUrl!!
+                        val res = StreamExtractor.resolveDirectLink(candidateToResolve, referer ?: finalUrl)
+                        if (res.ok && !res.finalUrl.isNullOrBlank()) {
+                            finalUrl = res.finalUrl
+                            cookie = res.cookie
+                            referer = res.referer ?: referer
+                            origin = res.origin ?: origin
+                            userAgent = res.userAgent ?: userAgent
+                            resolvedFilename = res.filename ?: resolvedFilename
+                        } else if (res.blockedByCaptcha) {
+                            _uiState.update { it.copy(resolvingStreamId = null) }
+                            showToast("Source requires CAPTCHA verification; try another stream")
+                            return@launch
+                        } else if (code == 401 || code == 403 || "text/html" in ct || "application/json" in ct) {
+                            finalUrl = null
+                        }
                     }
                 }
             }
@@ -1650,6 +1991,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 startInAppTorrentStream(movie, stream.copy(directUrl = null, pendingResolveUrl = finalUrl, isTorrentFile = true), allCandidates, episodeCode, displayTitleOverride)
                 return@launch
             }
+
+            val mergedCookie = listOfNotNull(
+                cookie?.takeIf { it.isNotBlank() },
+                ConnectivityRepository.getMergedCookieHeader(finalUrl, referer)
+            ).flatMap { it.split(';') }
+                .map { it.trim() }
+                .filter { '=' in it }
+                .associate { it.substringBefore('=').trim() to it.substringAfter('=').trim() }
+                .takeIf { it.isNotEmpty() }
+                ?.entries?.joinToString("; ") { "${it.key}=${it.value}" }
+
+            val resolvedOrigin = origin
+                ?: ConnectivityRepository.deriveOrigin(referer)
+                ?: if (".m3u8" in finalUrl.lowercase() || "/hls/" in finalUrl.lowercase() ||
+                    stream.sourceAddon.contains("NetMirror", ignoreCase = true)
+                ) {
+                    ConnectivityRepository.deriveOrigin(finalUrl)
+                } else null
 
             cancelTorrentStream()
             val selectedEp = if (episodeCode == null && _uiState.value.selectedEpisodeId != null) {
@@ -1678,8 +2037,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 thumbnailUrl = movie.posterUrl ?: movie.backgroundUrl,
                 sourceUrl = finalUrl,
                 streamReferer = referer,
-                streamUserAgent = userAgent,
-                streamCookie = cookie
+                streamOrigin = resolvedOrigin,
+                streamUserAgent = userAgent ?: ConnectivityRepository.DESKTOP_BROWSER_UA,
+                streamCookie = mergedCookie
             )
             playMediaItem(
                 item = item,

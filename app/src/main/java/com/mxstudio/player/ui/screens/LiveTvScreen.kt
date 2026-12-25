@@ -1,5 +1,6 @@
 package com.mxstudio.player.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -88,6 +89,14 @@ fun LiveTvScreen(
     var selectedQuality by remember { mutableStateOf("All") }
     var tamilOnly by remember { mutableStateOf(true) }
     var showSourceSheet by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = searchQuery.isNotBlank() || selectedCategory != "All") {
+        if (searchQuery.isNotBlank()) {
+            searchQuery = ""
+        } else {
+            selectedCategory = "All"
+        }
+    }
 
     val favSet = remember(uiState.persisted.liveTvFavoriteIds) {
         uiState.persisted.liveTvFavoriteIds.toSet()

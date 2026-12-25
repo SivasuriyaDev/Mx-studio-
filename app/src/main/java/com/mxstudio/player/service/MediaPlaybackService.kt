@@ -540,7 +540,10 @@ class MediaPlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0 || !player.isPlaying) {
+        val isVideo = !controller.currentIsAudio
+        if (isVideo || player == null || !player.playWhenReady || player.mediaItemCount == 0 || !player.isPlaying) {
+            controller.setPlayWhenReady(false)
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
     }

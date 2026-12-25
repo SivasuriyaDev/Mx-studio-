@@ -91,6 +91,7 @@ import com.mxstudio.player.model.RepeatMode
 import com.mxstudio.player.player.PlayerPlaybackSnapshot
 import com.mxstudio.player.ui.theme.JetBrainsMonoFamily
 import com.mxstudio.player.ui.theme.ManropeFontFamily
+import com.mxstudio.player.ui.theme.MxCyan
 import com.mxstudio.player.ui.theme.MxEmerald
 import com.mxstudio.player.ui.theme.MxRose
 import com.mxstudio.player.ui.theme.OutfitFontFamily
@@ -641,7 +642,12 @@ internal fun SleekMediaSeekBar(
     inactiveTrackColor: Color,
     thumbColor: Color,
     thumbBorderColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    bufferedPositionMs: Long = 0L,
+    bufferedTrackColor: Color = Color.White.copy(alpha = 0.34f),
+    markerFractions: List<Float> = emptyList(),
+    abLoopFractions: Pair<Float, Float?>? = null,
+    onScrubStateChanged: ((isScrubbing: Boolean, previewMs: Long) -> Unit)? = null
 ) {
     val safeDuration = durationMs.coerceAtLeast(1L)
     var widthPx by remember { mutableIntStateOf(1) }
@@ -653,6 +659,7 @@ internal fun SleekMediaSeekBar(
     } else {
         (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
     }
+    val bufferedFraction = (bufferedPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
 
     Box(
         modifier = modifier
@@ -661,7 +668,9 @@ internal fun SleekMediaSeekBar(
             .pointerInput(safeDuration) {
                 detectTapGestures { offset ->
                     val frac = (offset.x / widthPx.toFloat()).coerceIn(0f, 1f)
-                    onSeekToMs((frac * safeDuration).toLong())
+                    val target = (frac * safeDuration).toLong()
+                    onSeekToMs(target)
+                    onScrubStateChanged?.invoke(false, target)
                 }
             }
             .pointerInput(safeDuration) {
@@ -669,19 +678,25 @@ internal fun SleekMediaSeekBar(
                     onDragStart = { start ->
                         isDragging = true
                         dragFraction = (start.x / widthPx.toFloat()).coerceIn(0f, 1f)
-                        onSeekToMs((dragFraction * safeDuration).toLong())
+                        val target = (dragFraction * safeDuration).toLong()
+                        onScrubStateChanged?.invoke(true, target)
                     },
                     onDragEnd = {
-                        onSeekToMs((dragFraction * safeDuration).toLong())
+                        val target = (dragFraction * safeDuration).toLong()
+                        onSeekToMs(target)
                         isDragging = false
+                        onScrubStateChanged?.invoke(false, target)
                     },
                     onDragCancel = {
                         isDragging = false
+                        onScrubStateChanged?.invoke(false, positionMs)
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
                         dragFraction = (change.position.x / widthPx.toFloat()).coerceIn(0f, 1f)
-                        onSeekToMs((dragFraction * safeDuration).toLong())
+                        val target = (dragFraction * safeDuration).toLong()
+                        onSeekToMs(target)
+                        onScrubStateChanged?.invoke(true, target)
                     }
                 )
             },
@@ -690,13 +705,14 @@ internal fun SleekMediaSeekBar(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(20.dp)
+                .height(22.dp)
         ) {
-            val trackHeight = 3.dp.toPx()
-            val thumbRadius = 7.dp.toPx()
+            val trackHeight = if (isDragging) 4.5.dp.toPx() else 3.dp.toPx()
+            val thumbRadius = if (isDragging) 8.5.dp.toPx() else 7.dp.toPx()
             val usableWidth = (size.width - thumbRadius * 2f).coerceAtLeast(1f)
             val cy = size.height / 2f
             val cx = thumbRadius + usableWidth * currentFraction
+            val bx = thumbRadius + usableWidth * bufferedFraction
 
             // Inactive background track
             drawRoundRect(
@@ -706,6 +722,33 @@ internal fun SleekMediaSeekBar(
                 cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
             )
 
+            // Buffered progress track
+            if (bx > thumbRadius) {
+                drawRoundRect(
+                    color = bufferedTrackColor,
+                    topLeft = Offset(thumbRadius, cy - trackHeight / 2f),
+                    size = Size((bx - thumbRadius).coerceAtLeast(0f), trackHeight),
+                    cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+                )
+            }
+
+            // A-B loop highlight span
+            if (abLoopFractions != null) {
+                val ax = thumbRadius + usableWidth * abLoopFractions.first.coerceIn(0f, 1f)
+                val bFrac = abLoopFractions.second?.coerceIn(0f, 1f)
+                if (bFrac != null && bFrac > abLoopFractions.first) {
+                    val abx = thumbRadius + usableWidth * bFrac
+                    drawRoundRect(
+                        color = MxCyan.copy(alpha = 0.72f),
+                        topLeft = Offset(ax, cy - trackHeight / 2f),
+                        size = Size((abx - ax).coerceAtLeast(2f), trackHeight),
+                        cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+                    )
+                    drawCircle(color = MxCyan, radius = 4.dp.toPx(), center = Offset(abx, cy))
+                }
+                drawCircle(color = MxCyan, radius = 4.dp.toPx(), center = Offset(ax, cy))
+            }
+
             // Active progress track
             if (cx > thumbRadius) {
                 drawRoundRect(
@@ -713,6 +756,25 @@ internal fun SleekMediaSeekBar(
                     topLeft = Offset(thumbRadius, cy - trackHeight / 2f),
                     size = Size((cx - thumbRadius).coerceAtLeast(0f), trackHeight),
                     cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+                )
+            }
+
+            // Scene Bookmark tick markers
+            markerFractions.forEach { frac ->
+                val mx = thumbRadius + usableWidth * frac.coerceIn(0f, 1f)
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.9f),
+                    radius = 2.6.dp.toPx(),
+                    center = Offset(mx, cy)
+                )
+            }
+
+            // Active drag halo
+            if (isDragging) {
+                drawCircle(
+                    color = thumbColor.copy(alpha = 0.28f),
+                    radius = 14.dp.toPx(),
+                    center = Offset(cx, cy)
                 )
             }
 

@@ -32,6 +32,7 @@ data class ResolvedStreamResult(
     val sizeLabel: String? = null,
     val cookie: String? = null,
     val referer: String? = null,
+    val origin: String? = null,
     val userAgent: String? = null,
     val usedGDrive: Boolean = false,
     val blockedByCaptcha: Boolean = false,
@@ -56,6 +57,14 @@ object StreamExtractor {
 
     private val VIDEO_URL_RE = Pattern.compile(
         "(https?://[^\"'\\s<>\\\\]+\\.(?:m3u8|mp4|mkv|webm|mov|m4v|avi|ts|m2ts|mpd)(?:\\?[^\"'\\s<>\\\\]*)?)",
+        Pattern.CASE_INSENSITIVE
+    )
+    private val HLS_PATH_URL_RE = Pattern.compile(
+        "(https?://[^\"'\\s<>\\\\]+/hls/[^\"'\\s<>\\\\]+)",
+        Pattern.CASE_INSENSITIVE
+    )
+    private val REL_MEDIA_QUOTED_RE = Pattern.compile(
+        "[\"']((?:https?://|//|/hls/)[^\"'\\s<>\\\\]+(?:\\.(?:m3u8|mp4|mkv|mpd|webm|ts)|/hls/[^\"'\\s<>\\\\]*|master\\.txt)(?:\\?[^\"'\\s<>\\\\]*)?)[\"']",
         Pattern.CASE_INSENSITIVE
     )
     private val VIDEO_EXT_RE = Pattern.compile(
@@ -123,7 +132,13 @@ object StreamExtractor {
                         }
                     }
                 }
-                byHost.getOrPut(domainKey) { LinkedHashMap() }[name] = valPart
+                if (byHost.size > 60 && domainKey !in byHost) {
+                    byHost.clear()
+                }
+                val hostCookies = byHost.getOrPut(domainKey) { LinkedHashMap() }
+                if (hostCookies.size < 40 || name in hostCookies) {
+                    hostCookies[name] = valPart
+                }
             }
         }
 
@@ -173,6 +188,10 @@ object StreamExtractor {
             var currentReferer = if (!initialReferer.isNullOrBlank() && ConnectivityRepository.isPublicHttpUrl(initialReferer)) {
                 ConnectivityRepository.sanitizeUrl(initialReferer)
             } else ""
+            ConnectivityRepository.getMergedCookieHeader(currentUrl, currentReferer)?.let { merged ->
+                jar.ingestCookieHeader(merged, currentUrl)
+                if (currentReferer.isNotEmpty()) jar.ingestCookieHeader(merged, currentReferer)
+            }
             var pendingPostUrl: String? = null
             var pendingPostBody: String? = null
             var finalUrl: String? = null
@@ -253,7 +272,11 @@ object StreamExtractor {
                 if (!visited.add(visitKey)) break
 
                 val headers = LinkedHashMap<String, String>()
-                if (currentReferer.isNotEmpty()) headers["Referer"] = currentReferer
+                if (currentReferer.isNotEmpty()) {
+                    headers["Referer"] = currentReferer
+                    ConnectivityRepository.deriveOrigin(currentReferer)?.let { headers["Origin"] = it }
+                }
+                ConnectivityRepository.getMergedCookieHeader(activeTarget)?.let { jar.ingestCookieHeader(it, activeTarget) }
                 val cookieHdr = jar.toHeader(activeTarget)
                 if (cookieHdr.isNotEmpty()) headers["Cookie"] = cookieHdr
 
@@ -339,6 +362,10 @@ object StreamExtractor {
                         }
 
                         val html = resp.body?.string().orEmpty().take(750_000)
+                        if (html.trimStart().startsWith("#EXTM3U", ignoreCase = true)) {
+                            finalUrl = activeTarget
+                            return@use
+                        }
                         if (activeTarget.contains("drive.google.com") ||
                             activeTarget.contains("drive.usercontent.google.com") ||
                             activeTarget.contains("docs.google.com")
@@ -389,6 +416,11 @@ object StreamExtractor {
             }
 
             var resolvedUrl = finalUrl?.let { ConnectivityRepository.sanitizeUrl(it) }
+            resolvedUrl?.let { u ->
+                ConnectivityRepository.getMergedCookieHeader(u, currentReferer)?.let { merged ->
+                    jar.ingestCookieHeader(merged, u)
+                }
+            }
             var resolvedCookie: String? = resolvedUrl?.let { jar.toHeader(it).takeIf { c -> c.isNotEmpty() } }
             if (resolvedUrl.isNullOrBlank() || !ConnectivityRepository.isPublicHttpUrl(resolvedUrl)) {
                 val appCtx = ConnectivityRepository.getAppContextOrNull()
@@ -401,7 +433,13 @@ object StreamExtractor {
                     )
                     if (wvMedia != null && ConnectivityRepository.isPublicHttpUrl(wvMedia.mediaUrl)) {
                         resolvedUrl = ConnectivityRepository.sanitizeUrl(wvMedia.mediaUrl)
-                        resolvedCookie = wvMedia.cookie ?: resolvedCookie
+                        wvMedia.cookie?.let {
+                            jar.ingestCookieHeader(it, resolvedUrl!!)
+                            ConnectivityRepository.seedCookieHeader(resolvedUrl, it)
+                        }
+                        resolvedCookie = jar.toHeader(resolvedUrl!!).takeIf { c -> c.isNotEmpty() }
+                            ?: wvMedia.cookie
+                            ?: ConnectivityRepository.getMergedCookieHeader(resolvedUrl, currentReferer)
                         resolvedUa = wvMedia.userAgent
                         currentReferer = wvMedia.referer
                         if ("Chromium Interceptor" !in hops) hops.add("Chromium Interceptor")
@@ -424,6 +462,9 @@ object StreamExtractor {
                 )
             }
 
+            val resolvedOrigin = ConnectivityRepository.deriveOrigin(currentReferer)
+                ?: ConnectivityRepository.deriveOrigin(resolvedUrl)
+
             ResolvedStreamResult(
                 ok = true,
                 finalUrl = resolvedUrl,
@@ -431,6 +472,7 @@ object StreamExtractor {
                 sizeLabel = foundSizeLabel.takeIf { it.isNotEmpty() },
                 cookie = resolvedCookie,
                 referer = currentReferer.takeIf { it.isNotEmpty() },
+                origin = resolvedOrigin,
                 userAgent = resolvedUa,
                 usedGDrive = usedGDrive,
                 hops = hops
@@ -689,9 +731,12 @@ object StreamExtractor {
                         bestMuxedH = h
                         bestMuxedUrl = u
                     }
-                } else if (s.optString("mimeType", "").contains("mp4", true) && h in 360..1080 && h >= bestDashH) {
-                    bestDashH = h
-                    bestDashVideo = u
+                } else if (s.optString("mimeType", "").contains("mp4", true) && h in 360..1080) {
+                    val preferredScore = if (h in 480..720) 2000 + h else h
+                    if (preferredScore > bestDashH) {
+                        bestDashH = preferredScore
+                        bestDashVideo = u
+                    }
                 }
             }
             if (!bestMuxedUrl.isNullOrBlank()) {
@@ -857,9 +902,12 @@ object StreamExtractor {
                 val mime = f.optString("mimeType", "").lowercase(Locale.US)
                 if (mime.contains("video/mp4")) {
                     val h = f.optInt("height", 360)
-                    if (h in 240..1080 && h >= bestVideoH) {
-                        bestVideoH = h
-                        bestVideo = u
+                    if (h in 240..1080) {
+                        val preferredScore = if (h in 480..720) 2000 + h else h
+                        if (preferredScore > bestVideoH) {
+                            bestVideoH = preferredScore
+                            bestVideo = u
+                        }
                     }
                 } else if (mime.contains("audio/mp4")) {
                     val br = f.optInt("bitrate", 128000)
@@ -992,9 +1040,60 @@ object StreamExtractor {
         return Triple(downloadUrl, filename, sizeLabel)
     }
 
+    private fun extractMediaUrlFromJsonNode(node: Any?, baseUrl: String): String? {
+        when (node) {
+            is JSONObject -> {
+                for (key in listOf("file", "hls", "hlsUrl", "streamUrl", "src", "url", "playlist")) {
+                    val raw = node.optString(key, "").trim().replace("\\/", "/")
+                    if (raw.isNotEmpty()) {
+                        val abs = resolveRelativeUrl(baseUrl, raw)
+                        if (abs != null && ConnectivityRepository.isPublicHttpUrl(abs) && abs != baseUrl) {
+                            val low = abs.lowercase(Locale.US)
+                            if (isDirectMediaExtension(low) || "/hls/" in low || "master.txt" in low || "playlist" in low) {
+                                return ConnectivityRepository.sanitizeUrl(abs)
+                            }
+                        }
+                    }
+                }
+                for (arrKey in listOf("sources", "playlist", "streams", "tracks")) {
+                    val arr = node.optJSONArray(arrKey)
+                    if (arr != null) {
+                        extractMediaUrlFromJsonNode(arr, baseUrl)?.let { return it }
+                    }
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = node.opt(k)
+                    if (v is JSONObject || v is JSONArray) {
+                        extractMediaUrlFromJsonNode(v, baseUrl)?.let { return it }
+                    }
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    extractMediaUrlFromJsonNode(node.opt(i), baseUrl)?.let { return it }
+                }
+            }
+        }
+        return null
+    }
+
     private fun extractNextStep(html: String, baseUrl: String): InterstitialStep {
         if (html.isEmpty()) return InterstitialStep()
         runCatching {
+            val trimmed = html.trimStart()
+            if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+                val parsedJson: Any? = if (trimmed.startsWith("{")) {
+                    runCatching { JSONObject(trimmed) }.getOrNull()
+                } else {
+                    runCatching { JSONArray(trimmed) }.getOrNull()
+                }
+                extractMediaUrlFromJsonNode(parsedJson, baseUrl)?.let {
+                    return InterstitialStep(nextUrl = it)
+                }
+            }
+
             val doc = Jsoup.parse(html, baseUrl)
             doc.selectFirst("meta[http-equiv=refresh]")?.let { meta ->
                 val m = Pattern.compile("url\\s*=\\s*['\"]?([^'\";\\s]+)", Pattern.CASE_INSENSITIVE).matcher(meta.attr("content"))
@@ -1010,7 +1109,7 @@ object StreamExtractor {
                 val src = media.absUrl("src")
                 if (src.isNotEmpty() && ConnectivityRepository.isPublicHttpUrl(src) && src != baseUrl) {
                     val low = src.lowercase(Locale.US)
-                    if (isDirectMediaExtension(low) || KNOWN_DIRECT_HOSTS.any { it in low } || KNOWN_WRAPPER_HOSTS.any { it in low }) {
+                    if (isDirectMediaExtension(low) || "/hls/" in low || KNOWN_DIRECT_HOSTS.any { it in low } || KNOWN_WRAPPER_HOSTS.any { it in low }) {
                         return InterstitialStep(nextUrl = src.trim().replace(" ", "%20"))
                     }
                 }
@@ -1039,7 +1138,7 @@ object StreamExtractor {
                 ) continue
 
                 var score = 0
-                if (VIDEO_EXT_RE.matcher(lower).find()) score += 900
+                if (VIDEO_EXT_RE.matcher(lower).find() || "/hls/" in lower) score += 900
                 if (GDRIVE_RE.matcher(abs).find()) score += 850
                 if (PIXELDRAIN_RE.matcher(abs).find()) score += 820
                 if (GOFILE_RE.matcher(abs).find()) score += 800
@@ -1071,13 +1170,14 @@ object StreamExtractor {
                 Pattern.compile("(?:window|top|self)?\\.?location(?:\\.href)?\\s*=\\s*[\"'](https?://[^\"']+)[\"']", Pattern.CASE_INSENSITIVE),
                 Pattern.compile("location\\.(?:replace|assign)\\(\\s*[\"'](https?://[^\"']+)[\"']\\s*\\)", Pattern.CASE_INSENSITIVE),
                 Pattern.compile("(?:var|let|const)\\s+(?:link|url|go_url|redirectUrl|finalUrl|targetUrl|downloadUrl|href)\\s*=\\s*[\"'](https?://[^\"']+)[\"']", Pattern.CASE_INSENSITIVE),
-                Pattern.compile("\"(?:file|src|url|downloadUrl|streamUrl)\"\\s*:\\s*\"(https?://[^\"]+)\"", Pattern.CASE_INSENSITIVE)
+                Pattern.compile("\"(?:file|src|url|hls|hlsUrl|downloadUrl|streamUrl|playlist)\"\\s*:\\s*\"((?:https?:)?//[^\"]+|/hls/[^\"]+|/[^\"]+\\.m3u8[^\"]*)\"", Pattern.CASE_INSENSITIVE)
             )
             for (rx in jsPatterns) {
                 val m = rx.matcher(unescaped)
                 if (m.find()) {
-                    val cand = ConnectivityRepository.sanitizeUrl(m.group(1).orEmpty())
-                    if (ConnectivityRepository.isPublicHttpUrl(cand) && cand != baseUrl &&
+                    val resolvedCand = resolveRelativeUrl(baseUrl, m.group(1).orEmpty())
+                    val cand = resolvedCand?.let { ConnectivityRepository.sanitizeUrl(it) }
+                    if (cand != null && ConnectivityRepository.isPublicHttpUrl(cand) && cand != baseUrl &&
                         !cand.lowercase(Locale.US).endsWith(".js") && !cand.lowercase(Locale.US).endsWith(".css")
                     ) {
                         return InterstitialStep(nextUrl = cand)
@@ -1096,6 +1196,23 @@ object StreamExtractor {
                 val cand = ConnectivityRepository.sanitizeUrl(vm.group(1).orEmpty())
                 if (!cand.lowercase(Locale.US).contains("favicon") && ConnectivityRepository.isPublicHttpUrl(cand)) {
                     return InterstitialStep(nextUrl = cand)
+                }
+            }
+            val hm = HLS_PATH_URL_RE.matcher(unescaped)
+            if (hm.find()) {
+                val cand = ConnectivityRepository.sanitizeUrl(hm.group(1).orEmpty())
+                if (ConnectivityRepository.isPublicHttpUrl(cand)) {
+                    return InterstitialStep(nextUrl = cand)
+                }
+            }
+            val rm = REL_MEDIA_QUOTED_RE.matcher(unescaped)
+            if (rm.find()) {
+                val rawRel = rm.group(1).orEmpty()
+                val abs = resolveRelativeUrl(baseUrl, rawRel)?.let { ConnectivityRepository.sanitizeUrl(it) }
+                if (abs != null && ConnectivityRepository.isPublicHttpUrl(abs) && abs != baseUrl &&
+                    !abs.lowercase(Locale.US).endsWith(".js")
+                ) {
+                    return InterstitialStep(nextUrl = abs)
                 }
             }
 

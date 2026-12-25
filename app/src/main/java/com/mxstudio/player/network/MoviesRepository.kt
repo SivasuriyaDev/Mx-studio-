@@ -9,6 +9,8 @@ import com.mxstudio.player.model.MovieStreamOption
 import com.mxstudio.player.model.MovieTrailerItem
 import com.mxstudio.player.model.ScraperConfigPayload
 import com.mxstudio.player.model.SeriesEpisodeOption
+import com.mxstudio.player.model.SeriesEpisodesResult
+import com.mxstudio.player.model.SeriesSeasonInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -22,6 +24,7 @@ import java.io.File
 import java.net.URI
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.regex.Pattern
 
 data class MoviesHomeResult(
@@ -62,9 +65,26 @@ object MoviesRepository {
         Pattern.DOTALL
     )
     private val SIZE_RE = Pattern.compile("([\\d.]+\\s*(?:GB|MB|GiB|MiB))", Pattern.CASE_INSENSITIVE)
-    private val SXXEXX_RE = Pattern.compile("\\bS(\\d{1,2})\\s*[-._ ]*E(\\d{1,3})(?:\\s*(?:-|to)\\s*(?:E)?(\\d{1,3}))?\\b", Pattern.CASE_INSENSITIVE)
-    private val EP_ONLY_RE = Pattern.compile("\\b(?:Episode|Ep|Epi|E)\\s*[-._ ]*(\\d{1,3})(?:\\s*(?:-|to)\\s*(\\d{1,3}))?\\b", Pattern.CASE_INSENSITIVE)
-    private val SEASON_ONLY_RE = Pattern.compile("\\bSeason\\s*[-._ ]*(\\d{1,2})\\b|\\bS(\\d{1,2})\\b", Pattern.CASE_INSENSITIVE)
+    private val SXXEXX_RE = Pattern.compile(
+        "\\bS(\\d{1,2})\\s*[-._ :/|]*E(?:P|PI|PISODE)?\\s*[-._ :(]*(\\d{1,3})\\)?(?:\\s*(?:-|to|&|–)\\s*(?:E(?:P|PI|PISODE)?\\s*)?\\(?(\\d{1,3})\\)?)?",
+        Pattern.CASE_INSENSITIVE
+    )
+    private val SEASON_EP_WORDS_RE = Pattern.compile(
+        "\\bSeason\\s*[-._ ]*(\\d{1,2})\\s*[-._ :/|]*(?:Episodes?|Eps?|Epi|E)\\s*[-._ :(]*(\\d{1,3})\\)?(?:\\s*(?:-|to|&|–)\\s*(?:Episodes?|Eps?|Epi|E)?\\s*\\(?(\\d{1,3})\\)?)?",
+        Pattern.CASE_INSENSITIVE
+    )
+    private val X_FORMAT_RE = Pattern.compile(
+        "\\b(\\d{1,2})x(\\d{1,3})(?:\\s*(?:-|to|–)\\s*(?:\\d{1,2}x)?(\\d{1,3}))?\\b",
+        Pattern.CASE_INSENSITIVE
+    )
+    private val EP_ONLY_RE = Pattern.compile(
+        "\\b(?:Episodes?|Eps?|Epi)\\s*[-._ :(]*(\\d{1,3})\\)?(?:\\s*(?:-|to|&|–)\\s*(?:Episodes?|Eps?|Epi|E)?\\s*\\(?(\\d{1,3})\\)?)?|\\bE(\\d{2,3})(?:\\s*(?:-|to|–)\\s*E?(\\d{2,3}))?\\b",
+        Pattern.CASE_INSENSITIVE
+    )
+    private val SEASON_ONLY_RE = Pattern.compile(
+        "\\bSeason\\s*[-._ ]*(\\d{1,2})\\b|\\bS(\\d{1,2})(?!\\d|\\s*E)\\b",
+        Pattern.CASE_INSENSITIVE
+    )
     private val SERIES_MARKER_RE = Pattern.compile(
         "\\b(?:s\\d{1,3}(?:\\s*e(?:p)?\\s*\\d+)?|season[\\s._-]*0?\\d{1,2}|ep(?:isode)?[\\s._-]*\\(?\\d+|all\\s*episodes?|complete\\s*series|web[\\s._-]*series|mini[\\s._-]*series)\\b",
         Pattern.CASE_INSENSITIVE
@@ -72,13 +92,18 @@ object MoviesRepository {
 
     private val MAGNET_HASH_RE = Pattern.compile("urn:btih:([A-Fa-f0-9]{40}|[A-Za-z2-7]{32})", Pattern.CASE_INSENSITIVE)
 
-    private val TAMILMV_TLDS = listOf("pm", "fi", "io", "de", "pizza", "yt", "fans", "nl", "vet", "cz", "wtf", "org", "ink", "cfd", "lol", "bz", "gs", "tax", "lat", "pics", "win")
+    private val TAMILMV_TLDS = listOf(
+        "tf", "re", "wf", "kiwi", "tube", "hair", "pm", "fi", "io", "de",
+        "nl", "yt", "fans", "pizza", "vet", "cz", "wtf", "org", "ink", "cfd",
+        "lol", "bz", "gs", "tax", "lat", "pics", "win", "cloud", "vip", "party", "rsvp"
+    )
     private val TAMILBLASTERS_TLDS = listOf("dad", "shop", "store", "love", "art", "click", "bond", "cam", "lol", "top", "fans", "ink", "pics", "cfd", "lat", "vip", "bid")
     private val NETMIRROR_CANDIDATES = listOf(
-        "https://netmirror.film", "https://netmirror.movie", "https://netmirror.app",
-        "https://netmirror.gg", "https://netmirror.live", "https://netmirror.tv",
-        "https://netmirror.cc", "https://netmirror.me", "https://netmirror.one",
-        "https://netmirror.org", "https://netfree.cc", "https://netfree2.cc"
+        "https://net20.cc", "https://net22.cc", "https://net50.cc", "https://net51.cc",
+        "https://netfree2.cc", "https://netfree.cc", "https://netmirror.app",
+        "https://netmirror.gg", "https://netmirror.film", "https://netmirror.movie",
+        "https://netmirror.live", "https://netmirror.tv", "https://netmirror.cc",
+        "https://netmirror.me", "https://netmirror.one", "https://netmirror.org"
     )
     private val MOVIESDA_CANDIDATES = listOf(
         "https://moviesda15.com", "https://moviesda14.com", "https://moviesda13.com",
@@ -98,9 +123,9 @@ object MoviesRepository {
     )
 
     private val DEFAULT_MIRRORS = linkedMapOf(
-        "tamilmv" to "https://www.1tamilmv.pm",
+        "tamilmv" to "https://www.1tamilmv.tf",
         "tamilblasters" to "https://www.1tamilblasters.dad",
-        "netmirror" to "https://netmirror.film",
+        "netmirror" to "https://net20.cc",
         "moviesda" to "https://moviesda15.com",
         "isaidub" to "https://isaidub9.net",
         "kuttymovies" to "https://www.kuttymovies.love"
@@ -154,6 +179,8 @@ object MoviesRepository {
     private val configuredMirrors = LinkedHashSet<String>()
     private val mirrorVerifiedAt = HashMap<String, Long>()
     private val mirrorVia = HashMap<String, String>()
+    private val resolvedOriginCache = ConcurrentHashMap<String, Pair<String, Long>>()
+    private const val ORIGIN_CACHE_TTL_MS = 10L * 60L * 1000L
     @Volatile
     private var lastDailySyncAt = 0L
 
@@ -433,14 +460,52 @@ object MoviesRepository {
             .take(30)
             .map { toCatalogItem(it) }
 
+        fun hasAnyGenre(rec: JSONObject, vararg targets: String): Boolean {
+            val arr = rec.optJSONArray("g") ?: return false
+            for (i in 0 until arr.length()) {
+                val g = arr.optString(i, "").lowercase(Locale.US)
+                if (targets.any { t -> g.contains(t) }) return true
+            }
+            return false
+        }
+
+        val actionPicks = allRecs.asSequence()
+            .filter { hasAnyGenre(it, "action", "adventure") }
+            .take(30)
+            .map { toCatalogItem(it) }
+            .toList()
+
+        val thrillerPicks = allRecs.asSequence()
+            .filter { hasAnyGenre(it, "thriller", "crime", "mystery") }
+            .take(30)
+            .map { toCatalogItem(it) }
+            .toList()
+
+        val romanceComedyPicks = allRecs.asSequence()
+            .filter { hasAnyGenre(it, "romance", "comedy") }
+            .take(30)
+            .map { toCatalogItem(it) }
+            .toList()
+
+        val retroClassics = allRecs.asSequence()
+            .filter { it.optInt("y", 2020) in 1980..2009 }
+            .sortedByDescending { it.optString("r", "0").toDoubleOrNull() ?: 0.0 }
+            .take(30)
+            .map { toCatalogItem(it) }
+            .toList()
+
         val sections = mutableListOf<MovieCategorySection>()
         if (daily.isNotEmpty()) sections.add(MovieCategorySection("db_daily", "Daily Releases & 2025–2026 New Arrivals", "Latest Tamil & Dubbed releases", "Daily Sync", daily))
         if (tm.isNotEmpty()) sections.add(MovieCategorySection("db_tamil", "Tamil Movies (1980–2026)", "Verified Tamil cinema collection", "Master DB", tm))
         if (ts.isNotEmpty()) sections.add(MovieCategorySection("db_series", "Tamil Web Series", "Top Tamil streaming originals", "Tamil Series", ts))
         if (dm.isNotEmpty()) sections.add(MovieCategorySection("db_dubbed", "Tamil Dubbed Hollywood & Pan-India", "Dual-audio & Tamil dubbed cinema", "Tamil Dubbed", dm))
         if (ds.isNotEmpty()) sections.add(MovieCategorySection("db_dubbed_series", "Tamil Dubbed Web Series", "Global series dubbed in Tamil", "Dubbed Series", ds))
+        if (actionPicks.isNotEmpty()) sections.add(MovieCategorySection("db_action", "Action & High-Octane Picks", "Explosive stunts, mass entertainers & adventure", "Action", actionPicks))
+        if (thrillerPicks.isNotEmpty()) sections.add(MovieCategorySection("db_thriller", "Crime, Mystery & Thrillers", "Edge-of-seat suspense & investigation hits", "Thriller", thrillerPicks))
+        if (romanceComedyPicks.isNotEmpty()) sections.add(MovieCategorySection("db_romance_comedy", "Romance & Feel-Good Comedy", "Heartfelt dramas & laugh-out-loud favorites", "Feel Good", romanceComedyPicks))
         if (marvel.isNotEmpty()) sections.add(MovieCategorySection("db_marvel", "Marvel & Superhero Universe (Tamil Dub)", "MCU & Spider-Verse in Tamil", "Marvel Hub", marvel))
         if (topRated.isNotEmpty()) sections.add(MovieCategorySection("db_top_rated", "IMDb Top Rated Picks", "Highest-rated titles (1980–2026)", "IMDb Top", topRated))
+        if (retroClassics.isNotEmpty()) sections.add(MovieCategorySection("db_retro", "Golden Retro Classics (1980–2009)", "Timeless evergreen hits & cult gems", "Classics", retroClassics))
 
         return MoviesHomeResult(
             sections = sections,
@@ -555,11 +620,15 @@ object MoviesRepository {
             val qOk = qLow.isEmpty() || "${r.optString("n")} ${r.optString("d")} $y ${r.optString("i")}".lowercase(Locale.US).contains(qLow)
             catOk && decOk && ratingOk && genreOk && qOk
         }.let { list ->
-            when (sort) {
-                "year_asc" -> list.sortedBy { it.optInt("y", 2000) }
+            when (sort.lowercase(Locale.US)) {
+                "year_asc", "oldest" -> list.sortedBy { it.optInt("y", 2000) }
                 "rating" -> list.sortedByDescending { it.optString("r", "0").toDoubleOrNull() ?: 0.0 }
-                "az" -> list.sortedBy { it.optString("n", "") }
-                else -> list.sortedWith(compareByDescending<JSONObject> { it.optInt("y", 2000) }.thenByDescending { it.optLong("addedAt", 0L) })
+                "az", "title" -> list.sortedBy { it.optString("n", "").lowercase(Locale.US) }
+                else -> list.sortedWith(
+                    compareByDescending<JSONObject> { it.optInt("y", 2000) }
+                        .thenByDescending { it.optLong("addedAt", 0L) }
+                        .thenByDescending { it.optString("r", "0").toDoubleOrNull() ?: 0.0 }
+                )
             }
         }
 
@@ -840,13 +909,23 @@ object MoviesRepository {
     suspend fun getSeriesEpisodes(
         movie: MovieCatalogItem,
         context: Context? = null
-    ): Pair<List<Int>, List<SeriesEpisodeOption>> = withContext(Dispatchers.IO) {
+    ): SeriesEpisodesResult = withContext(Dispatchers.IO) {
         context?.let { ensureInitialized(it) }
-        val imdbId = movie.imdbId ?: movie.id.takeIf { it.startsWith("tt") }.orEmpty()
-        val seasons = LinkedHashSet<Int>()
-        val episodeMap = LinkedHashMap<Pair<Int, Int>, SeriesEpisodeOption>()
+        var imdbId = movie.imdbId ?: movie.id.takeIf { it.startsWith("tt") }.orEmpty()
+        if (imdbId.isBlank()) {
+            // Try fast IMDb suggestion lookup so live-scraped series also get official episode titles & season structure
+            imdbId = queryImdbSuggestions(cleanSearchTitle(movie.name))
+                .firstOrNull { cand ->
+                    cand.isSeries && scoreSearchTitleMatch(cand.name, cleanSearchTitle(movie.name), movie.releaseYear) >= 6
+                }
+                ?.imdbId
+                .orEmpty()
+        }
 
-        // 1. Fetch official episodes from Cinemeta when IMDb ID exists
+        val seasons = LinkedHashSet<Int>()
+        val cinemetaMeta = LinkedHashMap<Pair<Int, Int>, Pair<String, String>>() // (season, ep) -> (epTitle, label)
+
+        // 1. Fetch official episode metadata from Cinemeta when IMDb ID exists
         if (imdbId.startsWith("tt")) {
             runCatching {
                 val raw = ConnectivityRepository.getText(
@@ -862,29 +941,12 @@ object MoviesRepository {
                     seasons.add(sNum)
                     val epTitle = v.optString("title", "").ifBlank { "Episode $eNum" }
                     val label = "S${sNum.toString().padStart(2, '0')}E${eNum.toString().padStart(2, '0')} · $epTitle"
-                    episodeMap[sNum to eNum] = SeriesEpisodeOption(
-                        id = "$imdbId:$sNum:$eNum",
-                        season = sNum,
-                        episode = eNum,
-                        label = label,
-                        episodeTitle = epTitle,
-                        qualityLabel = "HD",
-                        audioLabel = if (movie.hasTamilAudio) "Tamil / Multi" else "Original",
-                        stream = MovieStreamOption(
-                            id = "ep_${imdbId}_${sNum}_$eNum",
-                            title = "${movie.name} S${sNum.toString().padStart(2, '0')}E${eNum.toString().padStart(2, '0')}",
-                            displayTitle = label,
-                            sourceAddon = "Series Index",
-                            providerName = "Series Index",
-                            qualityLabel = "HD",
-                            qualityRank = 200
-                        )
-                    )
+                    cinemetaMeta[sNum to eNum] = epTitle to label
                 }
             }
         }
 
-        // 2. Discover real scraped/indexed episode links from TamilMV / TamilBlasters / Direct mirrors
+        // 2. Single-pass discovery of scraped/indexed episode links & attachments from all sources
         val scrapedCandidates = mutableListOf<MovieStreamOption>()
         var topicUrl = movie.topicUrl.orEmpty()
         var tbTopicUrl = ""
@@ -900,11 +962,14 @@ object MoviesRepository {
                     val direct = s.optString("directUrl", "").trim()
                     val pending = s.optString("pendingResolveUrl", "").trim()
                     if (direct.isBlank() && pending.isBlank()) continue
-                    val q = s.optString("qualityLabel", extractQuality(s.optString("title")))
+                    val rawTitle = s.optString("title", "${movie.name} Direct")
+                    val fname = s.optString("filename", "").takeIf { it.isNotBlank() }
+                    val q = s.optString("qualityLabel", extractQuality(rawTitle))
+                    val parsed = parseEpisodeTag("$rawTitle ${fname.orEmpty()}")
                     scrapedCandidates.add(
                         MovieStreamOption(
                             id = s.optString("id", "idx_ep_$i"),
-                            title = s.optString("title", "${movie.name} Direct"),
+                            title = rawTitle,
                             displayTitle = s.optString("displayTitle", "$q · Tamil"),
                             sourceAddon = s.optString("sourceAddon", "Master Index"),
                             providerName = s.optString("providerName", "Master Index"),
@@ -916,93 +981,180 @@ object MoviesRepository {
                             pendingResolveUrl = pending.takeIf { it.isNotBlank() },
                             needsResolve = direct.isBlank() && pending.isNotBlank(),
                             referer = s.optString("referer", "").takeIf { it.isNotBlank() },
-                            filename = s.optString("filename", "").takeIf { it.isNotBlank() }
+                            filename = fname,
+                            season = parsed?.season,
+                            episode = parsed?.episodeStart?.takeIf { it > 0 },
+                            episodeEnd = parsed?.episodeEnd?.takeIf { it > 0 },
+                            attachmentTag = attachmentBadgeLabel(
+                                isTorrentFile = false,
+                                isGoogleDrive = "drive.google" in direct || "drive.google" in pending,
+                                provider = s.optString("providerName", "Master Index"),
+                                url = direct.ifBlank { pending }
+                            )
                         )
                     )
                 }
             }
         }
 
+        val scraperCfg = context?.let { getScraperConfig(it) }
         coroutineScope {
             val tasks = mutableListOf<kotlinx.coroutines.Deferred<List<MovieStreamOption>>>()
             if (topicUrl.isNotBlank()) {
-                tasks += async { scrapeDirectWebsiteTopic(topicUrl, movie.name, 0, 0, context) }
+                tasks += async {
+                    val direct = scrapeDirectWebsiteTopic(topicUrl, movie.name, 0, 0, context)
+                    if (direct.isNotEmpty() || !topicUrl.contains("tamilmv", true)) direct
+                    else search1TamilMv(movie.name, movie.releaseYear, 0, 0, context, isSeries = true)
+                }
             }
             if (tbTopicUrl.isNotBlank() && tbTopicUrl != topicUrl) {
                 tasks += async { scrapeDirectWebsiteTopic(tbTopicUrl, movie.name, 0, 0, context) }
             }
             if (!topicUrl.contains("tamilmv", true)) {
-                tasks += async { search1TamilMv(movie.name, movie.releaseYear, 0, 0, context) }
+                tasks += async { search1TamilMv(movie.name, movie.releaseYear, 0, 0, context, isSeries = true) }
             }
             if (!topicUrl.contains("tamilblasters", true) && tbTopicUrl.isBlank()) {
-                tasks += async { search1TamilBlasters(movie.name, movie.releaseYear, 0, 0, context) }
+                tasks += async { search1TamilBlasters(movie.name, movie.releaseYear, 0, 0, context, isSeries = true) }
             }
-            tasks += async { searchMoviesdaOrIsaiDub(movie.name, 0, 0, context) }
+            tasks += async { searchMoviesdaOrIsaiDub(movie.name, 0, 0, context, isSeries = true) }
             tasks += async { searchKuttyMoviesForTitle(movie.name, movie.releaseYear, 0, 0, context) }
-            tasks += async { searchNetMirror(movie.name, movie.releaseYear, 0, 0, context) }
+            tasks += async { searchNetMirror(movie.name, movie.releaseYear, 0, 0, context, isSeries = true) }
+            if (scraperCfg != null && scraperCfg.sources.isNotEmpty()) {
+                tasks += async { scrapeCustomConfigSources(scraperCfg, movie, 0, 0) }
+            }
             scrapedCandidates.addAll(tasks.awaitAll().flatten())
         }
 
-        // Map discovered links into episode slots (updating existing Cinemeta entries or creating missing Tamil series episodes)
-        for (st in scrapedCandidates) {
+        val dedupedScraped = deduplicateAndSortStreams(scrapedCandidates)
+
+        // 3. Bucket discovered attachments into exact episodes AND season packs
+        val exactEpisodeBuckets = LinkedHashMap<Pair<Int, Int>, MutableList<MovieStreamOption>>()
+        val seasonPackBuckets = LinkedHashMap<Int, MutableList<MovieStreamOption>>()
+
+        for (st in dedupedScraped) {
             val text = "${st.title} ${st.filename.orEmpty()} ${st.pendingResolveUrl.orEmpty()}"
             val parsed = parseEpisodeTag(text)
-            if (parsed != null && parsed.episodeStart > 0) {
-                val sNum = parsed.season.coerceAtLeast(1)
-                val endEp = parsed.episodeEnd.coerceIn(parsed.episodeStart, parsed.episodeStart + 15)
-                for (eNum in parsed.episodeStart..endEp) {
+            val sNum = (st.season ?: parsed?.season)?.takeIf { it > 0 }
+            val epStart = st.episode ?: parsed?.episodeStart ?: 0
+            val epEnd = (st.episodeEnd ?: parsed?.episodeEnd ?: epStart).coerceAtLeast(epStart)
+
+            if (sNum != null && epStart > 0) {
+                val cappedEnd = epEnd.coerceIn(epStart, epStart + 23)
+                for (eNum in epStart..cappedEnd) {
                     seasons.add(sNum)
-                    val key = sNum to eNum
-                    val existing = episodeMap[key]
-                    val hasPlayable = !st.directUrl.isNullOrBlank() || !st.pendingResolveUrl.isNullOrBlank()
-                    val existingHasPlayable = existing != null &&
-                        (!existing.stream.directUrl.isNullOrBlank() || !existing.stream.pendingResolveUrl.isNullOrBlank())
-                    if (existing == null || (!existingHasPlayable && hasPlayable) || (hasPlayable && st.qualityRank > existing.stream.qualityRank)) {
-                        val sLabel = "S${sNum.toString().padStart(2, '0')}E${eNum.toString().padStart(2, '0')}"
-                        episodeMap[key] = SeriesEpisodeOption(
-                            id = "${movie.id}:$sNum:$eNum",
-                            season = sNum,
-                            episode = eNum,
-                            label = existing?.label ?: "$sLabel · Episode $eNum",
-                            episodeTitle = existing?.episodeTitle ?: "Episode $eNum",
-                            sizeLabel = st.sizeLabel ?: existing?.sizeLabel,
-                            qualityLabel = st.qualityLabel,
-                            audioLabel = st.audioLabel,
-                            stream = st
-                        )
-                    }
+                    exactEpisodeBuckets.getOrPut(sNum to eNum) { mutableListOf() }.add(st)
+                }
+            } else if (sNum != null) {
+                seasons.add(sNum)
+                seasonPackBuckets.getOrPut(sNum) { mutableListOf() }.add(st)
+            } else if (parsed == null && SEASON_ONLY_RE.matcher(text).find()) {
+                val sm = SEASON_ONLY_RE.matcher(text)
+                if (sm.find()) {
+                    val foundS = (sm.group(1) ?: sm.group(2))?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                    seasons.add(foundS)
+                    seasonPackBuckets.getOrPut(foundS) { mutableListOf() }.add(st)
                 }
             }
         }
 
-        // If still empty for a known series, provide Season 1 Episode 1..8 placeholders that fetch real Stremio/mirror streams on tap
-        if (episodeMap.isEmpty()) {
-            seasons.add(1)
-            for (eNum in 1..8) {
-                val sLabel = "S01E${eNum.toString().padStart(2, '0')}"
-                episodeMap[1 to eNum] = SeriesEpisodeOption(
-                    id = "${movie.id}:1:$eNum",
-                    season = 1,
-                    episode = eNum,
-                    label = "$sLabel · Episode $eNum",
-                    episodeTitle = "Episode $eNum",
-                    qualityLabel = "HD",
-                    audioLabel = if (movie.hasTamilAudio) "Tamil / Multi" else "Original",
-                    stream = scrapedCandidates.firstOrNull() ?: MovieStreamOption(
-                        id = "ep_${movie.id}_1_$eNum",
-                        title = "${movie.name} $sLabel",
-                        displayTitle = "$sLabel · Tap to fetch streams",
-                        sourceAddon = "Series Index",
-                        providerName = "Series Index",
-                        qualityLabel = "HD",
-                        qualityRank = 200
-                    )
-                )
+        // If a season pack exists for a season with no Cinemeta/individual slots yet, populate default E01..E08 slots
+        for ((packSeason, packStreams) in seasonPackBuckets) {
+            val hasAnyForSeason = cinemetaMeta.keys.any { it.first == packSeason } ||
+                exactEpisodeBuckets.keys.any { it.first == packSeason }
+            if (!hasAnyForSeason && packStreams.isNotEmpty()) {
+                for (eNum in 1..8) {
+                    exactEpisodeBuckets.getOrPut(packSeason to eNum) { mutableListOf() }
+                }
             }
         }
 
-        val sortedEpisodes = episodeMap.values.sortedWith(compareBy({ it.season }, { it.episode }))
-        seasons.toList().sorted() to sortedEpisodes
+        // Union all discovered (season, episode) keys
+        val allEpKeys = LinkedHashSet<Pair<Int, Int>>().apply {
+            addAll(cinemetaMeta.keys)
+            addAll(exactEpisodeBuckets.keys)
+        }
+
+        // If still completely empty for a known series, provide Season 1 Episode 1..8 slots
+        if (allEpKeys.isEmpty()) {
+            seasons.add(1)
+            for (eNum in 1..8) {
+                allEpKeys.add(1 to eNum)
+            }
+        }
+
+        val episodeOptions = allEpKeys.sortedWith(compareBy({ it.first }, { it.second })).map { (sNum, eNum) ->
+            seasons.add(sNum)
+            val sPad = sNum.toString().padStart(2, '0')
+            val ePad = eNum.toString().padStart(2, '0')
+            val sCode = "S${sPad}E${ePad}"
+            val metaPair = cinemetaMeta[sNum to eNum]
+            val epTitle = metaPair?.first ?: "Episode $eNum"
+            val label = metaPair?.second ?: "$sCode · Episode $eNum"
+
+            val exactList = exactEpisodeBuckets[sNum to eNum].orEmpty()
+            val packList = seasonPackBuckets[sNum].orEmpty()
+            val combinedStreams = deduplicateAndSortStreams(exactList + packList, targetSeason = sNum, targetEpisode = eNum)
+            val realStreams = combinedStreams.filter {
+                !it.directUrl.isNullOrBlank() ||
+                    !it.pendingResolveUrl.isNullOrBlank() ||
+                    !it.infoHash.isNullOrBlank() ||
+                    !it.magnetUri.isNullOrBlank() ||
+                    !it.fallbackOpenUrl.isNullOrBlank()
+            }
+            val topStream = realStreams.firstOrNull() ?: MovieStreamOption(
+                id = "ep_${movie.id}_${sNum}_$eNum",
+                title = "${movie.name} $sCode",
+                displayTitle = "$sCode · Tap to find links",
+                sourceAddon = "Series Index",
+                providerName = "Series Index",
+                qualityLabel = "HD",
+                qualityRank = 200,
+                audioLabel = if (movie.hasTamilAudio) "Tamil / Multi" else "Original",
+                season = sNum,
+                episode = eNum
+            )
+            val hasDirect = realStreams.any { !isTorrentOption(it) }
+            val hasTor = realStreams.any { isTorrentOption(it) }
+
+            SeriesEpisodeOption(
+                id = "${movie.id}:$sNum:$eNum",
+                season = sNum,
+                episode = eNum,
+                label = label,
+                episodeTitle = epTitle,
+                sizeLabel = topStream.sizeLabel,
+                qualityLabel = topStream.qualityLabel,
+                audioLabel = topStream.audioLabel,
+                stream = topStream,
+                streams = realStreams,
+                linkCount = realStreams.size,
+                hasDirectStream = hasDirect,
+                hasTorrent = hasTor,
+                seasonLabel = formatSeasonLabel(sNum)
+            )
+        }
+
+        val sortedSeasons = seasons.toList().sorted()
+        val seasonInfos = sortedSeasons.map { sNum ->
+            val epsInSeason = episodeOptions.filter { it.season == sNum }
+            val readyCount = epsInSeason.count { it.linkCount > 0 }
+            val hasPack = seasonPackBuckets[sNum]?.isNotEmpty() == true ||
+                epsInSeason.any { ep -> ep.streams.any { (it.episodeEnd ?: 0) > (it.episode ?: 0) } }
+            SeriesSeasonInfo(
+                season = sNum,
+                label = formatSeasonLabel(sNum),
+                episodeCount = epsInSeason.size,
+                readyLinksCount = readyCount,
+                hasSeasonPack = hasPack
+            )
+        }
+
+        SeriesEpisodesResult(
+            seasonNumbers = sortedSeasons,
+            seasonInfos = seasonInfos,
+            episodes = episodeOptions,
+            allStreams = dedupedScraped
+        )
     }
 
     suspend fun getStreams(
@@ -1014,6 +1166,7 @@ object MoviesRepository {
         ensureInitialized(context)
         val streams = mutableListOf<MovieStreamOption>()
         val imdbId = movie.imdbId ?: movie.id.takeIf { it.startsWith("tt") }.orEmpty()
+        val isSeriesRequest = movie.isSeries || season > 0
         var topicUrl = movie.topicUrl.orEmpty()
         var tbTopicUrl = ""
 
@@ -1031,6 +1184,8 @@ object MoviesRepository {
                     val title = s.optString("title", "${movie.name} Direct")
                     if (season > 0 && episode > 0 && episodeMatchScore(title, season, episode) < 0) continue
                     val q = s.optString("qualityLabel", extractQuality(title))
+                    val fname = s.optString("filename", "").takeIf { it.isNotBlank() }
+                    val parsed = parseEpisodeTag("$title ${fname.orEmpty()}")
                     streams.add(
                         MovieStreamOption(
                             id = s.optString("id", "idx_$i"),
@@ -1047,7 +1202,10 @@ object MoviesRepository {
                             needsResolve = direct.isBlank() && pending.isNotBlank(),
                             referer = s.optString("referer", "").takeIf { it.isNotBlank() },
                             infoHash = s.optString("infoHash", "").takeIf { it.isNotBlank() },
-                            filename = s.optString("filename", "").takeIf { it.isNotBlank() }
+                            filename = fname,
+                            season = parsed?.season,
+                            episode = parsed?.episodeStart?.takeIf { it > 0 },
+                            episodeEnd = parsed?.episodeEnd?.takeIf { it > 0 }
                         )
                     )
                 }
@@ -1058,26 +1216,30 @@ object MoviesRepository {
         val liveChunks = coroutineScope {
             val tasks = mutableListOf<kotlinx.coroutines.Deferred<List<MovieStreamOption>>>()
             if (imdbId.isNotEmpty()) {
-                val stremioId = if (movie.isSeries && season > 0 && episode > 0) "$imdbId:$season:$episode" else imdbId
-                val stremioType = if (movie.isSeries || season > 0) "series" else "movie"
+                val stremioId = if (isSeriesRequest && season > 0 && episode > 0) "$imdbId:$season:$episode" else imdbId
+                val stremioType = if (isSeriesRequest) "series" else "movie"
                 tasks += async { queryStremioAddon("MediaFusion", "https://mediafusion.elfhosted.com/stream/$stremioType/${encodeUrl(stremioId)}.json") }
                 tasks += async { queryStremioAddon("Torrentio", "https://torrentio.strem.fun/stream/$stremioType/${encodeUrl(stremioId)}.json") }
             }
             if (topicUrl.isNotBlank()) {
-                tasks += async { scrapeDirectWebsiteTopic(topicUrl, movie.name, season, episode, context) }
+                tasks += async {
+                    val direct = scrapeDirectWebsiteTopic(topicUrl, movie.name, season, episode, context)
+                    if (direct.isNotEmpty() || !topicUrl.contains("tamilmv", true)) direct
+                    else search1TamilMv(movie.name, movie.releaseYear, season, episode, context, isSeries = isSeriesRequest)
+                }
             }
             if (tbTopicUrl.isNotBlank() && tbTopicUrl != topicUrl) {
                 tasks += async { scrapeDirectWebsiteTopic(tbTopicUrl, movie.name, season, episode, context) }
             }
             if (!topicUrl.contains("tamilmv", true)) {
-                tasks += async { search1TamilMv(movie.name, movie.releaseYear, season, episode, context) }
+                tasks += async { search1TamilMv(movie.name, movie.releaseYear, season, episode, context, isSeries = isSeriesRequest) }
             }
             if (!topicUrl.contains("tamilblasters", true) && tbTopicUrl.isBlank()) {
-                tasks += async { search1TamilBlasters(movie.name, movie.releaseYear, season, episode, context) }
+                tasks += async { search1TamilBlasters(movie.name, movie.releaseYear, season, episode, context, isSeries = isSeriesRequest) }
             }
             tasks += async { searchKuttyMoviesForTitle(movie.name, movie.releaseYear, season, episode, context) }
-            tasks += async { searchMoviesdaOrIsaiDub(movie.name, season, episode, context) }
-            tasks += async { searchNetMirror(movie.name, movie.releaseYear, season, episode, context) }
+            tasks += async { searchMoviesdaOrIsaiDub(movie.name, season, episode, context, isSeries = isSeriesRequest) }
+            tasks += async { searchNetMirror(movie.name, movie.releaseYear, season, episode, context, isSeries = isSeriesRequest) }
             if (scraperCfg.sources.isNotEmpty()) {
                 tasks += async { scrapeCustomConfigSources(scraperCfg, movie, season, episode) }
             }
@@ -1085,18 +1247,70 @@ object MoviesRepository {
         }
         streams.addAll(liveChunks)
 
+        deduplicateAndSortStreams(streams, targetSeason = season, targetEpisode = episode)
+    }
+
+    private fun formatSeasonLabel(season: Int): String = when {
+        season <= 0 -> "Specials"
+        else -> "Season $season"
+    }
+
+    private fun isTorrentOption(st: MovieStreamOption): Boolean =
+        st.isTorrentFile ||
+            !st.infoHash.isNullOrBlank() ||
+            !st.magnetUri.isNullOrBlank() ||
+            isTorrentUrl(st.pendingResolveUrl) ||
+            isTorrentUrl(st.directUrl)
+
+    private fun attachmentBadgeLabel(
+        isTorrentFile: Boolean,
+        isGoogleDrive: Boolean,
+        provider: String,
+        url: String?
+    ): String {
+        val low = url.orEmpty().lowercase(Locale.US)
+        return when {
+            low.startsWith("magnet:") -> "Magnet Link"
+            isTorrentFile || ".torrent" in low || "attachment.php" in low -> ".torrent Attachment"
+            isGoogleDrive -> "GDrive Link"
+            "netmirror" in provider.lowercase(Locale.US) && (".m3u8" in low || "/hls/" in low) -> "NetMirror HLS"
+            ".m3u8" in low -> "HLS Stream"
+            else -> "Direct Link"
+        }
+    }
+
+    private fun deduplicateAndSortStreams(
+        streams: List<MovieStreamOption>,
+        targetSeason: Int = 0,
+        targetEpisode: Int = 0
+    ): List<MovieStreamOption> {
         val seen = HashSet<String>()
-        streams
+        return streams
             .filter { st ->
-                if (season > 0 && episode > 0) {
-                    val matchScore = episodeMatchScore("${st.title} ${st.filename.orEmpty()}", season, episode)
+                if (targetSeason > 0 && targetEpisode > 0) {
+                    val matchScore = if (st.season != null) {
+                        val sMatch = st.season == targetSeason
+                        if (!sMatch) -4
+                        else when {
+                            st.episode == null -> 2 // Season Pack
+                            st.episode == targetEpisode && (st.episodeEnd == null || st.episodeEnd == targetEpisode) -> 6
+                            st.episodeEnd != null && targetEpisode in st.episode..st.episodeEnd -> 3
+                            else -> -3
+                        }
+                    } else {
+                        episodeMatchScore("${st.title} ${st.filename.orEmpty()}", targetSeason, targetEpisode)
+                    }
                     if (matchScore < 0) return@filter false
                 }
                 seen.add("${st.directUrl}|${st.pendingResolveUrl}|${st.infoHash}|${st.magnetUri}|${st.title}")
             }
             .sortedWith(
-                compareByDescending<MovieStreamOption> {
-                    if (season > 0 && episode > 0) episodeMatchScore("${it.title} ${it.filename.orEmpty()}", season, episode) else 0
+                compareByDescending<MovieStreamOption> { st ->
+                    if (targetSeason > 0 && targetEpisode > 0) {
+                        if (st.season == targetSeason && st.episode == targetEpisode && (st.episodeEnd == null || st.episodeEnd == targetEpisode)) 6
+                        else if (st.season == targetSeason && st.episode != null && st.episodeEnd != null && targetEpisode in st.episode..st.episodeEnd) 3
+                        else episodeMatchScore("${st.title} ${st.filename.orEmpty()}", targetSeason, targetEpisode)
+                    } else 0
                 }
                     .thenByDescending { streamPriorityTier(it) }
                     .thenByDescending { it.isTamilOrDual }
@@ -1125,10 +1339,13 @@ object MoviesRepository {
         val list = mutableListOf<String>()
         activeMirrors[source]?.takeIf { it.startsWith("http") }?.let { list.add(it.trimEnd('/')) }
         when (source) {
-            "tamilmv" -> TAMILMV_TLDS.forEach { list.add("https://www.1tamilmv.$it") }
+            "tamilmv" -> {
+                TAMILMV_TLDS.forEach { list.add("https://www.1tamilmv.$it") }
+                TAMILMV_TLDS.take(12).forEach { list.add("https://1tamilmv.$it") }
+            }
             "tamilblasters" -> {
                 TAMILBLASTERS_TLDS.forEach { list.add("https://www.1tamilblasters.$it") }
-                TAMILBLASTERS_TLDS.take(4).forEach { list.add("https://www.tamilblasters.$it") }
+                TAMILBLASTERS_TLDS.take(6).forEach { list.add("https://www.tamilblasters.$it") }
             }
             "netmirror" -> list.addAll(NETMIRROR_CANDIDATES)
             "moviesda" -> list.addAll(MOVIESDA_CANDIDATES)
@@ -1145,16 +1362,117 @@ object MoviesRepository {
         return ("just a moment" in low ||
             "cf-browser-verification" in low ||
             "checking your browser" in low ||
-            "attention required!" in low) && html.length < 45_000
+            "attention required!" in low ||
+            "enable javascript and cookies to continue" in low) && html.length < 55_000
     }
 
     private fun isDomainWorkingHtml(html: String?): Boolean {
         if (html.isNullOrBlank() || html.length < 350) return false
         val low = html.lowercase(Locale.US)
         if ("domain for sale" in low || "buy this domain" in low || "sedoparking" in low ||
-            "this domain is parked" in low || "godaddy.com/forsale" in low || "hugedomains.com" in low
+            "this domain is parked" in low || "godaddy.com/forsale" in low || "hugedomains.com" in low ||
+            (("error 1016" in low || "error 1020" in low || "origin dns error" in low) && html.length < 15_000)
         ) return false
         return !isCloudflareChallengeHtml(html)
+    }
+
+    private fun extractMovedMirrorOrigin(source: String, html: String): String? {
+        val pattern = when (source) {
+            "tamilmv" -> Pattern.compile("https?://(?:www\\.)?1tamilmv\\.[a-z0-9]{2,10}", Pattern.CASE_INSENSITIVE)
+            "tamilblasters" -> Pattern.compile("https?://(?:www\\.)?(?:1)?tamilblasters\\.[a-z0-9]{2,10}", Pattern.CASE_INSENSITIVE)
+            "netmirror" -> Pattern.compile("https?://(?:www\\.)?(?:netmirror|netfree2?|net20|net22|net50|net51)\\.[a-z0-9]{2,10}", Pattern.CASE_INSENSITIVE)
+            else -> return null
+        }
+        val m = pattern.matcher(html)
+        while (m.find()) {
+            val found = m.group(0)?.trimEnd('/') ?: continue
+            if (ConnectivityRepository.isPublicHttpUrl(found)) return found
+        }
+        return null
+    }
+
+    private fun recordWorkingMirror(source: String, origin: String, via: String, context: Context? = null): String {
+        val clean = origin.trimEnd('/')
+        resolvedOriginCache[source] = clean to System.currentTimeMillis()
+        if (activeMirrors[source] != clean) {
+            activeMirrors[source] = clean
+            mirrorVerifiedAt[source] = System.currentTimeMillis()
+            mirrorVia[source] = via
+            context?.let { persistMirrors(it) }
+        } else {
+            mirrorVerifiedAt[source] = System.currentTimeMillis()
+        }
+        return clean
+    }
+
+    private suspend fun resolveWorkingMirrorOrigin(
+        source: String,
+        context: Context? = null,
+        forceRefresh: Boolean = false
+    ): String? {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            resolvedOriginCache[source]?.let { (cached, ts) ->
+                if (now - ts < ORIGIN_CACHE_TTL_MS && cached.startsWith("http")) return cached
+            }
+        }
+        val candidates = candidateOriginsFor(source)
+        if (candidates.isEmpty()) return null
+
+        val firstOrigin = candidates.first()
+        val firstHtml = fetchHtmlSmart("$firstOrigin/", "$firstOrigin/", 5200, allowWebView = true)
+        if (isDomainWorkingHtml(firstHtml)) {
+            if ("domain moved" in firstHtml!!.lowercase(Locale.US) || "new domain" in firstHtml.lowercase(Locale.US)) {
+                val moved = extractMovedMirrorOrigin(source, firstHtml)
+                if (moved != null && moved != firstOrigin) {
+                    val movedHtml = fetchHtmlSmart("$moved/", "$moved/", 5200, allowWebView = true)
+                    if (isDomainWorkingHtml(movedHtml)) {
+                        return recordWorkingMirror(source, moved, "moved-link", context)
+                    }
+                }
+            }
+            return recordWorkingMirror(source, firstOrigin, "probe", context)
+        }
+
+        val cfCandidates = mutableListOf<String>()
+        for (batch in candidates.drop(1).chunked(6)) {
+            val batchResults = coroutineScope {
+                batch.map { origin ->
+                    async {
+                        var html: String? = null
+                        var maybeCf = false
+                        try {
+                            html = ConnectivityRepository.getText(
+                                "$origin/",
+                                mapOf("Referer" to "$origin/"),
+                                3200
+                            )
+                        } catch (e: java.io.IOException) {
+                            val m = e.message.orEmpty()
+                            maybeCf = m.startsWith("HTTP 403") || m.startsWith("HTTP 429") || m.startsWith("HTTP 503")
+                        } catch (_: Throwable) {
+                        }
+                        if (isCloudflareChallengeHtml(html)) maybeCf = true
+                        Triple(origin, html, maybeCf)
+                    }
+                }.awaitAll()
+            }
+            val winner = batchResults.firstOrNull { isDomainWorkingHtml(it.second) }
+            if (winner != null) {
+                return recordWorkingMirror(source, winner.first, "auto-failover", context)
+            }
+            batchResults.filter { it.third }.forEach { cfCandidates.add(it.first) }
+        }
+
+        val wvTargets = cfCandidates.take(2)
+        for (origin in wvTargets) {
+            if (WebViewStreamResolver.isInCooldown()) break
+            val html = fetchHtmlSmart("$origin/", "$origin/", 8500, allowWebView = true)
+            if (isDomainWorkingHtml(html)) {
+                return recordWorkingMirror(source, origin, "webview-cf", context)
+            }
+        }
+        return null
     }
 
     private suspend fun fetchHtmlSmart(
@@ -1166,8 +1484,12 @@ object MoviesRepository {
     ): String? {
         if (!ConnectivityRepository.isPublicHttpUrl(url)) return null
         val hdrs = LinkedHashMap<String, String>()
-        if (!referer.isNullOrBlank()) hdrs["Referer"] = referer
+        if (!referer.isNullOrBlank()) {
+            hdrs["Referer"] = referer
+            ConnectivityRepository.deriveOrigin(referer)?.let { hdrs["Origin"] = it }
+        }
         if (!userAgent.isNullOrBlank()) hdrs["User-Agent"] = userAgent
+        ConnectivityRepository.getMergedCookieHeader(url, referer)?.let { hdrs["Cookie"] = it }
 
         var direct: String? = null
         var httpChallengeCode = false
@@ -1192,7 +1514,7 @@ object MoviesRepository {
                     context = appCtx,
                     url = url,
                     referer = referer,
-                    timeoutMs = timeoutMs.coerceIn(7500, 12000).toLong()
+                    timeoutMs = timeoutMs.coerceIn(7500, 12500).toLong()
                 )
                 if (isDomainWorkingHtml(wv?.html)) return wv?.html
             }
@@ -1207,21 +1529,18 @@ object MoviesRepository {
         timeoutMs: Int = 5500,
         allowWebViewOnBackup: Boolean = true
     ): Pair<String, String>? {
-        val candidates = candidateOriginsFor(source)
+        val candidates = candidateOriginsFor(source).toMutableList()
         if (candidates.isEmpty()) return null
         val suffix = if (pathSuffix.startsWith("/")) pathSuffix else "/$pathSuffix"
 
-        fun markWorking(origin: String): String {
-            if (activeMirrors[source] != origin) {
-                activeMirrors[source] = origin
-                mirrorVerifiedAt[source] = System.currentTimeMillis()
-                mirrorVia[source] = "auto-failover"
-                context?.let { persistMirrors(it) }
+        resolvedOriginCache[source]?.let { (cached, ts) ->
+            if (System.currentTimeMillis() - ts < ORIGIN_CACHE_TTL_MS && cached.startsWith("http")) {
+                candidates.remove(cached)
+                candidates.add(0, cached)
             }
-            return origin
         }
 
-        // 1. Try current primary active mirror first (with WebView CF fallback enabled)
+        // 1. Try primary / cached origin first (with WebView CF fallback enabled)
         val firstOrigin = candidates.first()
         val firstHtml = fetchHtmlSmart(
             url = "$firstOrigin$suffix",
@@ -1230,13 +1549,27 @@ object MoviesRepository {
             allowWebView = true
         )
         if (isDomainWorkingHtml(firstHtml)) {
-            return markWorking(firstOrigin) to firstHtml!!
+            return recordWorkingMirror(source, firstOrigin, "probe", context) to firstHtml!!
         }
 
-        // 2. Probe remaining candidate TLDs in parallel batches of 5 for fast discovery
+        // 2. Resolve working root origin first if current origin failed, then fetch target suffix on it
+        val resolvedRoot = resolveWorkingMirrorOrigin(source, context, forceRefresh = true)
+        if (resolvedRoot != null && resolvedRoot != firstOrigin) {
+            val rootSuffixHtml = fetchHtmlSmart(
+                url = "$resolvedRoot$suffix",
+                referer = "$resolvedRoot/",
+                timeoutMs = timeoutMs,
+                allowWebView = allowWebViewOnBackup
+            )
+            if (isDomainWorkingHtml(rootSuffixHtml)) {
+                return recordWorkingMirror(source, resolvedRoot, "auto-failover", context) to rootSuffixHtml!!
+            }
+        }
+
+        // 3. Direct parallel suffix probe across top backup candidates
         val cfCandidates = mutableListOf<String>()
         val probeTimeout = minOf(timeoutMs, 3800)
-        for (batch in candidates.drop(1).chunked(5)) {
+        for (batch in candidates.drop(1).take(12).chunked(4)) {
             val batchResults = coroutineScope {
                 batch.map { origin ->
                     async {
@@ -1261,14 +1594,14 @@ object MoviesRepository {
             }
             val winner = batchResults.firstOrNull { isDomainWorkingHtml(it.second) }
             if (winner != null) {
-                return markWorking(winner.first) to winner.second!!
+                return recordWorkingMirror(source, winner.first, "auto-failover", context) to winner.second!!
             }
             batchResults.filter { it.third }.forEach { cfCandidates.add(it.first) }
         }
 
-        // 3. Fallback: try WebView CF challenge bypass on live Cloudflare-gated mirrors
-        if (allowWebViewOnBackup) {
-            val wvTargets = cfCandidates.take(3).ifEmpty { candidates.drop(1).take(2) }
+        // 4. Fallback: try WebView CF challenge bypass on live Cloudflare-gated mirrors
+        if (allowWebViewOnBackup && cfCandidates.isNotEmpty() && !WebViewStreamResolver.isInCooldown()) {
+            val wvTargets = cfCandidates.take(1)
             for (origin in wvTargets) {
                 val html = fetchHtmlSmart(
                     url = "$origin$suffix",
@@ -1277,7 +1610,7 @@ object MoviesRepository {
                     allowWebView = true
                 )
                 if (isDomainWorkingHtml(html)) {
-                    return markWorking(origin) to html!!
+                    return recordWorkingMirror(source, origin, "webview-cf", context) to html!!
                 }
             }
         }
@@ -1369,6 +1702,88 @@ object MoviesRepository {
         return out
     }
 
+    private fun extractTopicSeasonHint(topicTitle: String): Int? {
+        if (topicTitle.isBlank()) return null
+        val foundSeasons = LinkedHashSet<Int>()
+        val sm = SEASON_ONLY_RE.matcher(topicTitle)
+        while (sm.find()) {
+            (sm.group(1) ?: sm.group(2))?.toIntOrNull()?.takeIf { it in 1..40 }?.let { foundSeasons.add(it) }
+        }
+        val sxe = SXXEXX_RE.matcher(topicTitle)
+        while (sxe.find()) {
+            sxe.group(1)?.toIntOrNull()?.takeIf { it in 1..40 }?.let { foundSeasons.add(it) }
+        }
+        val sw = SEASON_EP_WORDS_RE.matcher(topicTitle)
+        while (sw.find()) {
+            sw.group(1)?.toIntOrNull()?.takeIf { it in 1..40 }?.let { foundSeasons.add(it) }
+        }
+        return if (foundSeasons.size == 1) foundSeasons.first() else null
+    }
+
+    private fun extractLocalSegmentText(el: org.jsoup.nodes.Element): String {
+        val anchorText = el.text().replace(Regex("\\s+"), " ").trim()
+        val attrTitle = el.attr("title").ifBlank { el.attr("download") }.replace(Regex("\\s+"), " ").trim()
+
+        val parts = ArrayList<String>()
+        var prev = el.previousSibling()
+        var steps = 0
+        while (prev != null && steps < 6) {
+            when (prev) {
+                is org.jsoup.nodes.TextNode -> {
+                    val t = prev.text().trim()
+                    if (t.isNotEmpty()) parts.add(0, t)
+                }
+                is org.jsoup.nodes.Element -> {
+                    val tag = prev.tagName().lowercase(Locale.US)
+                    if (tag == "br" || tag == "p" || tag == "div" || tag == "li" || tag == "tr" || tag.startsWith("h")) break
+                    val t = prev.text().trim()
+                    if (t.isNotEmpty()) parts.add(0, t)
+                }
+            }
+            prev = prev.previousSibling()
+            steps++
+        }
+        val prefix = parts.joinToString(" ").replace(Regex("\\s+"), " ").trim().takeLast(140)
+
+        val nextParts = ArrayList<String>()
+        var next = el.nextSibling()
+        steps = 0
+        while (next != null && steps < 4) {
+            when (next) {
+                is org.jsoup.nodes.TextNode -> {
+                    val t = next.text().trim()
+                    if (t.isNotEmpty()) nextParts.add(t)
+                }
+                is org.jsoup.nodes.Element -> {
+                    val tag = next.tagName().lowercase(Locale.US)
+                    if (tag == "br" || tag == "p" || tag == "div" || tag == "li" || tag == "tr" || tag.startsWith("h")) break
+                    val t = next.text().trim()
+                    if (t.isNotEmpty()) nextParts.add(t)
+                }
+            }
+            next = next.nextSibling()
+            steps++
+        }
+        val suffix = nextParts.joinToString(" ").replace(Regex("\\s+"), " ").trim().take(120)
+
+        val attachBoxText = el.closest("li, tr, .ipsAttachLink_block, .ipsType_richText > div")
+            ?.text()?.replace(Regex("\\s+"), " ")?.trim()?.take(180).orEmpty()
+
+        val localCombined = listOf(prefix, anchorText, attrTitle, suffix)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        val lowAnchor = anchorText.lowercase(Locale.US)
+        val genericAnchor = anchorText.length < 6 ||
+            lowAnchor in setOf("download", "click here", "here", "link", "mirror", "watch", "play", "server", "magnet", "torrent")
+        return when {
+            localCombined.length >= 10 -> localCombined
+            genericAnchor && attachBoxText.isNotBlank() -> "$attachBoxText $anchorText".trim()
+            else -> anchorText.ifBlank { attachBoxText }
+        }
+    }
+
     private suspend fun scrapeForumTopicLinks(
         rawTopicUrl: String,
         season: Int = 0,
@@ -1399,36 +1814,58 @@ object MoviesRepository {
         val torrentOut = mutableListOf<MovieStreamOption>()
         runCatching {
             val doc = Jsoup.parse(html, usedUrl)
-            val scope = doc.select("article .cPost_contentWrap, div[data-role=commentContent], .entry-content, article").ifEmpty { doc.select("body") }
+            val topicHeading = doc.selectFirst("h1.ipsType_pageTitle, h1.entry-title, h1, title")
+                ?.text()?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+            val topicSeasonHint = extractTopicSeasonHint("$topicHeading $usedUrl")
+            val defaultSeason = topicSeasonHint ?: 1
+            val scope = doc.select(
+                "article .cPost_contentWrap, div[data-role=commentContent], div.ipsSpoiler_contents, .ipsType_richText, .entry-content, article"
+            ).ifEmpty { doc.select("body") }
             val provider = if ("tamilblasters" in usedUrl) "1TamilBlasters" else "1TamilMV"
             val seen = LinkedHashSet<String>()
             val seenHashes = LinkedHashSet<String>()
 
-            // 1. Scan all anchors, magnet links, and embedded iframes/video sources
-            for (el in scope.select("a[href], iframe[src], video source[src], video[src]")) {
-                val rawHref = (el.absUrl("href").ifBlank { el.attr("href") }.ifBlank { el.absUrl("src") }).trim()
+            // 1. Scan all anchors, IPS attachments, magnet links, and embedded iframes/video sources
+            for (el in scope.select("a[href], a.ipsAttachLink[href], [data-href], [data-url], iframe[src], video source[src], video[src]")) {
+                val rawHref = (
+                    el.absUrl("href")
+                        .ifBlank { el.attr("href") }
+                        .ifBlank { el.absUrl("data-href") }
+                        .ifBlank { el.absUrl("data-url") }
+                        .ifBlank { el.absUrl("src") }
+                    ).trim()
                 if (rawHref.isEmpty()) continue
-                val anchorText = el.text().replace(Regex("\\s+"), " ").trim()
-                val parentLine = el.parent()?.text()?.replace(Regex("\\s+"), " ")?.trim()?.take(220).orEmpty()
-                val contextText = if (anchorText.length >= 6) anchorText else "$parentLine $anchorText".trim()
+                val contextText = extractLocalSegmentText(el)
+                val parsedTag = parseEpisodeTag(contextText, defaultSeason = defaultSeason)
+                val itemSeason = parsedTag?.season
+                    ?: SEASON_ONLY_RE.matcher(contextText).let { sm ->
+                        if (sm.find()) (sm.group(1) ?: sm.group(2))?.toIntOrNull() else null
+                    }
+                    ?: topicSeasonHint
+                val itemEpStart = parsedTag?.episodeStart?.takeIf { it > 0 }
+                val itemEpEnd = parsedTag?.episodeEnd?.takeIf { it > 0 }
 
                 if (rawHref.startsWith("magnet:", ignoreCase = true)) {
                     val hm = MAGNET_HASH_RE.matcher(rawHref)
                     if (hm.find()) {
                         val hash = hm.group(1)?.lowercase(Locale.US).orEmpty()
                         if (hash.isNotEmpty() && seenHashes.add(hash)) {
-                            if (season > 0 && episode > 0 && episodeMatchScore(contextText, season, episode) < 0) continue
+                            if (season > 0 && episode > 0 && episodeMatchScore(contextText, season, episode, defaultSeason) < 0) continue
                             val q = extractQuality("$contextText $rawHref")
                             val sz = SIZE_RE.matcher(contextText).let { if (it.find()) it.group(1)?.uppercase(Locale.US) else null }
-                            val epLabel = parseEpisodeTag(contextText)?.let {
-                                if (it.episodeEnd > it.episodeStart) "S${it.season.toString().padStart(2, '0')} Pack"
-                                else "S${it.season.toString().padStart(2, '0')}E${it.episodeStart.toString().padStart(2, '0')}"
+                            val epLabel = when {
+                                itemSeason != null && itemEpStart != null && (itemEpEnd ?: itemEpStart) > itemEpStart ->
+                                    "S${itemSeason.toString().padStart(2, '0')} E${itemEpStart.toString().padStart(2, '0')}-${itemEpEnd.toString().padStart(2, '0')} Pack"
+                                itemSeason != null && itemEpStart != null ->
+                                    "S${itemSeason.toString().padStart(2, '0')}E${itemEpStart.toString().padStart(2, '0')}"
+                                itemSeason != null -> "S${itemSeason.toString().padStart(2, '0')} Pack"
+                                else -> null
                             }
                             torrentOut.add(
                                 MovieStreamOption(
                                     id = "${provider.lowercase(Locale.US)}_mag_${hash.take(10)}",
                                     title = contextText.ifBlank { "$provider · $q Magnet" },
-                                    displayTitle = listOfNotNull(epLabel, q, "In-App Torrent").joinToString(" · "),
+                                    displayTitle = listOfNotNull(epLabel, q, "Magnet Link").joinToString(" · "),
                                     sourceAddon = "$provider Magnet",
                                     providerName = "$provider · Magnet",
                                     qualityLabel = q,
@@ -1437,7 +1874,11 @@ object MoviesRepository {
                                     infoHash = hash,
                                     magnetUri = rawHref,
                                     isTorrentFile = true,
-                                    referer = usedUrl
+                                    referer = usedUrl,
+                                    season = itemSeason,
+                                    episode = itemEpStart,
+                                    episodeEnd = itemEpEnd,
+                                    attachmentTag = "Magnet Link"
                                 )
                             )
                         }
@@ -1465,13 +1906,17 @@ object MoviesRepository {
                     SIZE_RE.matcher(contextText).find()
                 if (!isDirectHost && !isWrapper && !mentionsDirect && !VIDEO_EXTRACT_RE.matcher(rawHref).find()) continue
 
-                if (season > 0 && episode > 0 && episodeMatchScore(contextText, season, episode) < 0) continue
+                if (season > 0 && episode > 0 && episodeMatchScore(contextText, season, episode, defaultSeason) < 0) continue
 
                 val q = extractQuality("$contextText $lower")
                 val sz = SIZE_RE.matcher(contextText).let { if (it.find()) it.group(1)?.uppercase(Locale.US) else null }
-                val epLabel = parseEpisodeTag(contextText)?.let {
-                    if (it.episodeEnd > it.episodeStart) "S${it.season.toString().padStart(2, '0')} Pack"
-                    else "S${it.season.toString().padStart(2, '0')}E${it.episodeStart.toString().padStart(2, '0')}"
+                val epLabel = when {
+                    itemSeason != null && itemEpStart != null && (itemEpEnd ?: itemEpStart) > itemEpStart ->
+                        "S${itemSeason.toString().padStart(2, '0')} E${itemEpStart.toString().padStart(2, '0')}-${itemEpEnd.toString().padStart(2, '0')} Pack"
+                    itemSeason != null && itemEpStart != null ->
+                        "S${itemSeason.toString().padStart(2, '0')}E${itemEpStart.toString().padStart(2, '0')}"
+                    itemSeason != null -> "S${itemSeason.toString().padStart(2, '0')} Pack"
+                    else -> null
                 }
 
                 if (isAttachmentTorrent) {
@@ -1479,7 +1924,7 @@ object MoviesRepository {
                         MovieStreamOption(
                             id = "${provider.lowercase(Locale.US)}_tor_${Math.abs(rawHref.hashCode())}",
                             title = contextText.ifBlank { "$provider · $q Torrent" },
-                            displayTitle = listOfNotNull(epLabel, q, "Torrent File").joinToString(" · "),
+                            displayTitle = listOfNotNull(epLabel, q, ".torrent Attachment").joinToString(" · "),
                             sourceAddon = "$provider Torrent",
                             providerName = "$provider · Torrent",
                             qualityLabel = q,
@@ -1488,16 +1933,21 @@ object MoviesRepository {
                             pendingResolveUrl = rawHref,
                             needsResolve = false,
                             isTorrentFile = true,
-                            referer = usedUrl
+                            referer = usedUrl,
+                            season = itemSeason,
+                            episode = itemEpStart,
+                            episodeEnd = itemEpEnd,
+                            attachmentTag = ".torrent Attachment"
                         )
                     )
                 } else {
                     val directVideo = if (VIDEO_EXTRACT_RE.matcher(rawHref).find()) rawHref else null
+                    val badge = attachmentBadgeLabel(false, isGDrive, provider, rawHref)
                     directOut.add(
                         MovieStreamOption(
                             id = "${provider.lowercase(Locale.US)}_${Math.abs(rawHref.hashCode())}",
                             title = contextText.ifBlank { "$provider · $q Direct" },
-                            displayTitle = listOfNotNull(epLabel, q, if (isGDrive) "GDrive Direct" else "Tamil Direct").joinToString(" · "),
+                            displayTitle = listOfNotNull(epLabel, q, badge).joinToString(" · "),
                             sourceAddon = "$provider Direct",
                             providerName = if (isGDrive) "$provider · Google Drive" else "$provider · Direct",
                             qualityLabel = q,
@@ -1508,7 +1958,11 @@ object MoviesRepository {
                             needsResolve = directVideo == null,
                             isGoogleDrive = isGDrive,
                             isMultiHopAdLink = isWrapper,
-                            referer = usedUrl
+                            referer = usedUrl,
+                            season = itemSeason,
+                            episode = itemEpStart,
+                            episodeEnd = itemEpEnd,
+                            attachmentTag = badge
                         )
                     )
                 }
@@ -1535,11 +1989,12 @@ object MoviesRepository {
                 val isDirect = VIDEO_EXTRACT_RE.matcher(cand).find()
                 val isGDrive = "drive.google.com" in cHost || "drive.usercontent.google.com" in cHost
                 val q = extractQuality(cand)
+                val badge = attachmentBadgeLabel(false, isGDrive, provider, cand)
                 directOut.add(
                     MovieStreamOption(
                         id = "${provider.lowercase(Locale.US)}_txt_${Math.abs(cand.hashCode())}",
                         title = "$provider · $q Direct",
-                        displayTitle = "$q · ${if (isGDrive) "GDrive Direct" else "Tamil Direct"}",
+                        displayTitle = listOfNotNull(topicSeasonHint?.let { "S${it.toString().padStart(2, '0')}" }, q, badge).joinToString(" · "),
                         sourceAddon = "$provider Direct",
                         providerName = if (isGDrive) "$provider · Google Drive" else "$provider · Direct",
                         qualityLabel = q,
@@ -1549,7 +2004,9 @@ object MoviesRepository {
                         needsResolve = !isDirect,
                         isGoogleDrive = isGDrive,
                         isMultiHopAdLink = KNOWN_WRAPPER_HOSTS.any { it in cHost },
-                        referer = usedUrl
+                        referer = usedUrl,
+                        season = topicSeasonHint,
+                        attachmentTag = badge
                     )
                 )
             }
@@ -1562,15 +2019,17 @@ object MoviesRepository {
                     torrentOut.add(
                         MovieStreamOption(
                             id = "${provider.lowercase(Locale.US)}_mag_${hash.take(10)}",
-                            title = "$provider · Magnet",
-                            displayTitle = "HD · In-App Torrent",
+                            title = topicHeading.ifBlank { "$provider · Magnet" },
+                            displayTitle = listOfNotNull(topicSeasonHint?.let { "S${it.toString().padStart(2, '0')} Pack" }, "HD", "Magnet Link").joinToString(" · "),
                             sourceAddon = "$provider Magnet",
                             providerName = "$provider · Magnet",
                             qualityLabel = "HD",
                             qualityRank = 180,
                             infoHash = hash,
                             isTorrentFile = true,
-                            referer = usedUrl
+                            referer = usedUrl,
+                            season = topicSeasonHint,
+                            attachmentTag = "Magnet Link"
                         )
                     )
                 }
@@ -1586,45 +2045,76 @@ object MoviesRepository {
         year: String?,
         season: Int = 0,
         episode: Int = 0,
-        context: Context? = null
+        context: Context? = null,
+        isSeries: Boolean = false
     ): List<MovieStreamOption> {
         val clean = cleanSearchTitle(title)
         if (clean.length < 2) return emptyList()
         val enc = encodeUrl(clean)
 
-        val candidatePages = listOf(
-            "/index.php?/search/&q=$enc&quick=1&type=forums_topic",
-            "/index.php?/search/&q=$enc",
-            "/?s=$enc",
-            if (season > 0) "/index.php?/forums/forum/13-tamil-web-series/" else "/index.php?/forums/forum/11-tamil-movies/",
-            "/"
-        )
+        val origin = resolveWorkingMirrorOrigin("tamilmv", context)
+            ?: fetchWithMirrorFailover("tamilmv", "/", context, timeoutMs = 5500, allowWebViewOnBackup = true)?.first
+            ?: return emptyList()
+
+        val seriesMode = isSeries || season > 0
+        val candidatePages = if (seriesMode) {
+            val sTag = if (season > 0) encodeUrl("$clean S${season.toString().padStart(2, '0')}") else ""
+            listOfNotNull(
+                if (sTag.isNotEmpty()) "/index.php?/search/&q=$sTag&quick=1&type=forums_topic" else null,
+                "/index.php?/search/&q=$enc&quick=1&type=forums_topic",
+                "/index.php?/search/&q=$enc",
+                "/index.php?/forums/forum/13-tamil-web-series/",
+                "/index.php?/forums/forum/18-web-series-tv-shows/",
+                "/"
+            )
+        } else {
+            listOf(
+                "/index.php?/search/&q=$enc&quick=1&type=forums_topic",
+                "/index.php?/search/&q=$enc",
+                "/index.php?/forums/forum/11-tamil-movies/",
+                "/index.php?/forums/forum/14-hollywood-movies-in-multi-audios/",
+                "/"
+            )
+        }
 
         val topicCandidates = mutableListOf<Pair<Int, String>>()
         val seenUrls = HashSet<String>()
         for (path in candidatePages) {
-            val res = fetchWithMirrorFailover("tamilmv", path, context, timeoutMs = 5500, allowWebViewOnBackup = true) ?: continue
-            val (origin, html) = res
-            val doc = runCatching { Jsoup.parse(html, origin) }.getOrNull() ?: continue
-            for (a in doc.select("a[href]")) {
+            val pageUrl = "$origin$path"
+            val html = fetchHtmlSmart(pageUrl, "$origin/", timeoutMs = 6000, allowWebView = true) ?: continue
+            val lowHtml = html.lowercase(Locale.US)
+            if ("please wait" in lowHtml && "before attempting another search" in lowHtml) {
+                continue
+            }
+            val doc = runCatching { Jsoup.parse(html, pageUrl) }.getOrNull() ?: continue
+            val anchors = doc.select("li.ipsDataItem h4 a[href], h2 a[href], h3 a[href], a[href*=/topic/], a[href]")
+            for (a in anchors) {
                 val href = a.absUrl("href").trim()
                 val text = a.text().ifBlank { a.attr("title") }.replace(Regex("\\s+"), " ").trim()
                 if (text.length < 3 || !ConnectivityRepository.isPublicHttpUrl(href)) continue
                 val lowHref = href.lowercase(Locale.US)
                 if ("forums/topic/" !in lowHref && "index.php?/topic/" !in lowHref) continue
                 if (!seenUrls.add(href)) continue
-                val sc = scoreSearchTitleMatch(text, clean, year)
-                if (sc >= 4) topicCandidates.add(sc to href)
+                var sc = scoreSearchTitleMatch(text, clean, year)
+                if (sc >= 4) {
+                    if (seriesMode && SERIES_MARKER_RE.matcher(text).find()) sc += 2
+                    if (season > 0) {
+                        val hint = extractTopicSeasonHint(text)
+                        if (hint == season) sc += 4
+                        else if (hint != null && hint != season) sc -= 3
+                    }
+                    topicCandidates.add(sc to href)
+                }
             }
-            if (topicCandidates.isNotEmpty()) break
+            if (topicCandidates.size >= 4) break
         }
 
-        val topTopics = topicCandidates.sortedByDescending { it.first }.take(3).map { it.second }
+        val topTopics = topicCandidates.sortedByDescending { it.first }.take(if (seriesMode && season == 0) 6 else 4).map { it.second }
         if (topTopics.isEmpty()) return emptyList()
         val out = mutableListOf<MovieStreamOption>()
         for (tUrl in topTopics) {
             out.addAll(scrapeForumTopicLinks(tUrl, season, episode, context))
-            if (out.size >= 15) break
+            if (out.size >= (if (seriesMode && season == 0) 40 else 18)) break
         }
         return out
     }
@@ -1634,23 +2124,37 @@ object MoviesRepository {
         year: String?,
         season: Int = 0,
         episode: Int = 0,
-        context: Context? = null
+        context: Context? = null,
+        isSeries: Boolean = false
     ): List<MovieStreamOption> {
         val clean = cleanSearchTitle(title)
         if (clean.length < 2) return emptyList()
         val enc = encodeUrl(clean)
 
-        val candidatePages = listOf(
-            "/?s=$enc",
-            "/category/tamil-movies/",
-            "/"
-        )
+        val origin = resolveWorkingMirrorOrigin("tamilblasters", context)
+            ?: fetchWithMirrorFailover("tamilblasters", "/", context, timeoutMs = 5500, allowWebViewOnBackup = true)?.first
+            ?: return emptyList()
+
+        val seriesMode = isSeries || season > 0
+        val candidatePages = if (seriesMode) {
+            listOf(
+                "/?s=$enc",
+                "/category/tamil-web-series/",
+                "/category/web-series/",
+                "/"
+            )
+        } else {
+            listOf(
+                "/?s=$enc",
+                "/category/tamil-movies/",
+                "/"
+            )
+        }
 
         val topicCandidates = mutableListOf<Pair<Int, String>>()
         val seenUrls = HashSet<String>()
         for (path in candidatePages) {
-            val res = fetchWithMirrorFailover("tamilblasters", path, context, timeoutMs = 5500, allowWebViewOnBackup = true) ?: continue
-            val (origin, html) = res
+            val html = fetchHtmlSmart("$origin$path", "$origin/", 5500, allowWebView = true) ?: continue
             val doc = runCatching { Jsoup.parse(html, origin) }.getOrNull() ?: continue
             val anchors = doc.select("h2 a[href], h3 a[href], .entry-title a[href], article a[href], a[href]")
             for (a in anchors) {
@@ -1660,20 +2164,181 @@ object MoviesRepository {
                 val lowHref = href.lowercase(Locale.US)
                 if ("/category/" in lowHref || "/tag/" in lowHref || "/page/" in lowHref || "?s=" in lowHref) continue
                 if (!seenUrls.add(href)) continue
-                val sc = scoreSearchTitleMatch(text, clean, year)
-                if (sc >= 4) topicCandidates.add(sc to href)
+                var sc = scoreSearchTitleMatch(text, clean, year)
+                if (sc >= 4) {
+                    if (seriesMode && SERIES_MARKER_RE.matcher(text).find()) sc += 2
+                    topicCandidates.add(sc to href)
+                }
             }
             if (topicCandidates.isNotEmpty()) break
         }
 
-        val topTopics = topicCandidates.sortedByDescending { it.first }.take(3).map { it.second }
+        val topTopics = topicCandidates.sortedByDescending { it.first }.take(if (seriesMode && season == 0) 4 else 3).map { it.second }
         if (topTopics.isEmpty()) return emptyList()
         val out = mutableListOf<MovieStreamOption>()
         for (tUrl in topTopics) {
             out.addAll(scrapeForumTopicLinks(tUrl, season, episode, context))
-            if (out.size >= 15) break
+            if (out.size >= (if (seriesMode && season == 0) 30 else 15)) break
         }
         return out
+    }
+
+    private fun resolveMaybeRelativeUrl(origin: String, raw: String): String? {
+        val clean = raw.trim().replace("\\/", "/").replace(" ", "%20")
+        if (clean.isEmpty()) return null
+        val abs = when {
+            clean.startsWith("http://") || clean.startsWith("https://") -> clean
+            clean.startsWith("//") -> "https:$clean"
+            else -> runCatching { URI.create(origin.trimEnd('/') + "/").resolve(clean).toString() }.getOrNull() ?: return null
+        }
+        return abs.takeIf { ConnectivityRepository.isPublicHttpUrl(it) }?.let { ConnectivityRepository.sanitizeUrl(it) }
+    }
+
+    private fun isDirectHlsOrVideoUrl(url: String): Boolean {
+        val low = url.lowercase(Locale.US)
+        return VIDEO_EXTRACT_RE.matcher(url).find() || "/hls/" in low || "master.txt" in low
+    }
+
+    private fun parseDigitsFromField(raw: String): Int? =
+        Regex("\\d{1,3}").find(raw.trim())?.value?.toIntOrNull()
+
+    private fun extractNetMirrorPostEpisodes(
+        postObj: JSONObject,
+        origin: String,
+        ts: Long,
+        cleanTitle: String,
+        targetSeason: Int,
+        targetEpisode: Int,
+        out: MutableList<MovieStreamOption>,
+        seenUrls: HashSet<String>
+    ): List<Pair<Int, String>> {
+        val seasonsList = mutableListOf<Pair<Int, String>>()
+        postObj.optJSONArray("season")?.let { sArr ->
+            for (i in 0 until sArr.length()) {
+                val row = sArr.optJSONObject(i) ?: continue
+                val sid = row.optString("id", "").trim()
+                val sNum = parseDigitsFromField(row.optString("s", "")) ?: (i + 1)
+                if (sid.isNotEmpty()) seasonsList.add(sNum to sid)
+            }
+        }
+        postObj.optJSONArray("episodes")?.let { epArr ->
+            for (i in 0 until epArr.length()) {
+                val epRow = epArr.optJSONObject(i) ?: continue
+                val epId = epRow.optString("id", "").trim()
+                if (epId.isEmpty()) continue
+                val sNum = parseDigitsFromField(epRow.optString("s", "")) ?: (if (targetSeason > 0) targetSeason else 1)
+                val eNum = parseDigitsFromField(epRow.optString("ep", "")) ?: (i + 1)
+                if (targetSeason > 0 && targetEpisode > 0 && (sNum != targetSeason || eNum != targetEpisode)) {
+                    continue
+                }
+                val epTitle = epRow.optString("t", "").trim()
+                val sPad = sNum.toString().padStart(2, '0')
+                val ePad = eNum.toString().padStart(2, '0')
+                val epCode = "S${sPad}E${ePad}"
+                val playlistUrl = "$origin/playlist.php?id=${encodeUrl(epId)}&t=$ts"
+                if (seenUrls.add(playlistUrl)) {
+                    val label = if (epTitle.isNotBlank()) "$cleanTitle $epCode · $epTitle" else "$cleanTitle $epCode"
+                    out.add(
+                        MovieStreamOption(
+                            id = "nm_ep_${epId}_${sNum}_$eNum",
+                            title = "$label · NetMirror",
+                            displayTitle = "$epCode · HD · NetMirror OTT",
+                            sourceAddon = "NetMirror",
+                            providerName = "NetMirror",
+                            qualityLabel = "1080p",
+                            qualityRank = 300,
+                            pendingResolveUrl = playlistUrl,
+                            needsResolve = true,
+                            referer = "$origin/",
+                            userAgent = ConnectivityRepository.DESKTOP_BROWSER_UA,
+                            season = sNum,
+                            episode = eNum,
+                            attachmentTag = "NetMirror OTT"
+                        )
+                    )
+                }
+            }
+        }
+        return seasonsList
+    }
+
+    private fun extractNetMirrorStreamsFromJson(
+        node: Any?,
+        origin: String,
+        referer: String,
+        cleanTitle: String,
+        season: Int,
+        episode: Int,
+        out: MutableList<MovieStreamOption>,
+        seenUrls: HashSet<String>
+    ) {
+        when (node) {
+            is JSONObject -> {
+                val itemTitle = node.optString("title", node.optString("t", "")).trim()
+                val sStr = node.optString("s", "").trim()
+                val epNumStr = node.optString("ep", "").trim()
+                val epSNum = parseDigitsFromField(sStr)
+                val epENum = parseDigitsFromField(epNumStr)
+                val epCheckText = listOfNotNull(
+                    epSNum?.let { "S${it.toString().padStart(2, '0')}" },
+                    epENum?.let { "E${it.toString().padStart(2, '0')}" },
+                    itemTitle.takeIf { it.isNotBlank() }
+                ).joinToString(" ").trim()
+                if (season > 0 && episode > 0 && epCheckText.isNotEmpty() && episodeMatchScore(epCheckText, season, episode) < 0) {
+                    return
+                }
+                val parsed = parseEpisodeTag(epCheckText)
+                for (key in listOf("hls", "hlsUrl", "file", "streamUrl", "src", "url", "playlist")) {
+                    val raw = node.optString(key, "").trim()
+                    if (raw.isEmpty()) continue
+                    val abs = resolveMaybeRelativeUrl(origin, raw) ?: continue
+                    val low = abs.lowercase(Locale.US)
+                    val looksLikePlaylistOrMedia = isDirectHlsOrVideoUrl(abs) || "playlist.php" in low || "post.php" in low
+                    if (!looksLikePlaylistOrMedia || !seenUrls.add(abs)) continue
+                    val isDirect = isDirectHlsOrVideoUrl(abs)
+                    val label = node.optString("label", itemTitle).ifBlank { cleanTitle }
+                    val q = extractQuality("$label $abs")
+                    val badge = if (isDirect) "NetMirror HLS" else "NetMirror OTT"
+                    out.add(
+                        MovieStreamOption(
+                            id = "netmirror_${Math.abs(abs.hashCode())}",
+                            title = if (label == cleanTitle) "$cleanTitle · NetMirror" else "$label · NetMirror",
+                            displayTitle = listOfNotNull(
+                                parsed?.let { "S${it.season.toString().padStart(2, '0')}E${it.episodeStart.toString().padStart(2, '0')}" },
+                                q,
+                                badge
+                            ).joinToString(" · "),
+                            sourceAddon = "NetMirror",
+                            providerName = "NetMirror",
+                            qualityLabel = q,
+                            qualityRank = qualityRank(q),
+                            directUrl = if (isDirect) abs else null,
+                            pendingResolveUrl = if (!isDirect) abs else null,
+                            needsResolve = !isDirect,
+                            referer = referer,
+                            userAgent = ConnectivityRepository.DESKTOP_BROWSER_UA,
+                            season = epSNum ?: parsed?.season,
+                            episode = epENum ?: parsed?.episodeStart,
+                            episodeEnd = epENum ?: parsed?.episodeEnd,
+                            attachmentTag = badge
+                        )
+                    )
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = node.opt(k)
+                    if (v is JSONObject || v is JSONArray) {
+                        extractNetMirrorStreamsFromJson(v, origin, referer, cleanTitle, season, episode, out, seenUrls)
+                    }
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    extractNetMirrorStreamsFromJson(node.opt(i), origin, referer, cleanTitle, season, episode, out, seenUrls)
+                }
+            }
+        }
     }
 
     private suspend fun searchNetMirror(
@@ -1681,38 +2346,153 @@ object MoviesRepository {
         year: String?,
         season: Int = 0,
         episode: Int = 0,
-        context: Context? = null
+        context: Context? = null,
+        isSeries: Boolean = false
     ): List<MovieStreamOption> {
         val clean = cleanSearchTitle(title)
         if (clean.length < 2) return emptyList()
         val enc = encodeUrl(clean)
-        val searchRes = fetchWithMirrorFailover("netmirror", "/?s=$enc", context, timeoutMs = 5500, allowWebViewOnBackup = true)
-            ?: fetchWithMirrorFailover("netmirror", "/search.php?q=$enc", context, timeoutMs = 5500, allowWebViewOnBackup = true)
-            ?: fetchWithMirrorFailover("netmirror", "/", context, timeoutMs = 5000, allowWebViewOnBackup = true)
+
+        val origin = resolveWorkingMirrorOrigin("netmirror", context)
+            ?: fetchWithMirrorFailover("netmirror", "/", context, timeoutMs = 5000, allowWebViewOnBackup = true)?.first
             ?: return emptyList()
 
-        val (origin, html) = searchRes
-        val doc = runCatching { Jsoup.parse(html, origin) }.getOrNull() ?: return emptyList()
+        val out = mutableListOf<MovieStreamOption>()
+        val seenUrls = HashSet<String>()
+        val jsonHeaders = LinkedHashMap<String, String>().apply {
+            put("Referer", "$origin/")
+            put("Origin", origin)
+            put("X-Requested-With", "XMLHttpRequest")
+            ConnectivityRepository.getMergedCookieHeader(origin)?.let { put("Cookie", it) }
+        }
+
+        // 1. Try NetMirror OTT JSON search + post/episodes/playlist API
+        val ts = System.currentTimeMillis() / 1000L
+        val apiSearchPaths = listOf(
+            "/search.php?s=$enc&t=$ts",
+            "/mobile/search.php?s=$enc&t=$ts",
+            "/tv/search.php?s=$enc&t=$ts"
+        )
+        val matchedIds = mutableListOf<Pair<Int, String>>()
+        for (apiPath in apiSearchPaths) {
+            val raw = runCatching {
+                ConnectivityRepository.getText("$origin$apiPath", jsonHeaders, timeoutMs = 4500)
+            }.getOrNull()?.trim().orEmpty()
+            if (raw.startsWith("{")) {
+                val obj = runCatching { JSONObject(raw) }.getOrNull() ?: continue
+                val arr = obj.optJSONArray("searchResult")
+                    ?: obj.optJSONArray("results")
+                    ?: obj.optJSONArray("items")
+                    ?: continue
+                for (i in 0 until arr.length()) {
+                    val row = arr.optJSONObject(i) ?: continue
+                    val id = row.optString("id", "").trim()
+                    val t = row.optString("t", row.optString("title", "")).trim()
+                    if (id.isEmpty() || t.isEmpty()) continue
+                    val sc = scoreSearchTitleMatch(t, clean, year)
+                    if (sc >= 3) matchedIds.add(sc to id)
+                }
+                if (matchedIds.isNotEmpty()) break
+            }
+        }
+
+        val seriesMode = isSeries || season > 0
+        for ((_, itemId) in matchedIds.sortedByDescending { it.first }.take(2)) {
+            val postUrl = "$origin/post.php?id=${encodeUrl(itemId)}&t=$ts"
+            val playlistUrl = "$origin/playlist.php?id=${encodeUrl(itemId)}&t=$ts"
+
+            val postBody = runCatching {
+                ConnectivityRepository.getText(postUrl, jsonHeaders, timeoutMs = 5000)
+            }.getOrNull()?.trim().orEmpty()
+            if (postBody.startsWith("{")) {
+                val postObj = runCatching { JSONObject(postBody) }.getOrNull()
+                if (postObj != null) {
+                    val seasonEntries = extractNetMirrorPostEpisodes(postObj, origin, ts, clean, season, episode, out, seenUrls)
+                    // Also fetch additional seasons for web series via /episodes.php
+                    val targetSeasonIds = when {
+                        season > 0 -> seasonEntries.filter { it.first == season }.map { it.second }
+                        seriesMode -> seasonEntries.drop(1).take(3).map { it.second }
+                        else -> emptyList()
+                    }
+                    for (sid in targetSeasonIds) {
+                        val epApiUrl = "$origin/episodes.php?s=${encodeUrl(sid)}&series=${encodeUrl(itemId)}&t=$ts&page=1"
+                        val epBody = runCatching {
+                            ConnectivityRepository.getText(epApiUrl, jsonHeaders, timeoutMs = 4500)
+                        }.getOrNull()?.trim().orEmpty()
+                        if (epBody.startsWith("{")) {
+                            runCatching { JSONObject(epBody) }.getOrNull()?.let { epObj ->
+                                extractNetMirrorPostEpisodes(epObj, origin, ts, clean, season, episode, out, seenUrls)
+                            }
+                        }
+                    }
+                    extractNetMirrorStreamsFromJson(postObj, origin, "$origin/", clean, season, episode, out, seenUrls)
+                }
+            }
+
+            if (!seriesMode || out.isEmpty()) {
+                val plBody = runCatching {
+                    ConnectivityRepository.getText(playlistUrl, jsonHeaders, timeoutMs = 5000)
+                }.getOrNull()?.trim().orEmpty()
+                if (plBody.startsWith("{") || plBody.startsWith("[")) {
+                    val parsed: Any? = if (plBody.startsWith("{")) runCatching { JSONObject(plBody) }.getOrNull()
+                    else runCatching { JSONArray(plBody) }.getOrNull()
+                    extractNetMirrorStreamsFromJson(parsed, origin, "$origin/", clean, season, episode, out, seenUrls)
+                }
+            }
+            if (out.isEmpty()) {
+                // Allow Play -> StreamExtractor/WebView to resolve playlist/post page directly with cookies
+                out.add(
+                    MovieStreamOption(
+                        id = "netmirror_api_${itemId}",
+                        title = "$clean · NetMirror OTT",
+                        displayTitle = "HD · NetMirror",
+                        sourceAddon = "NetMirror",
+                        providerName = "NetMirror",
+                        qualityLabel = "720p",
+                        qualityRank = 200,
+                        pendingResolveUrl = playlistUrl,
+                        needsResolve = true,
+                        referer = "$origin/",
+                        userAgent = ConnectivityRepository.DESKTOP_BROWSER_UA,
+                        attachmentTag = "NetMirror OTT"
+                    )
+                )
+            }
+        }
+        if (out.isNotEmpty()) return out.take(if (seriesMode && season == 0) 40 else 12)
+
+        // 2. HTML search + detail page scraping fallback
+        var searchPair: Pair<String, String>? = null
+        for (path in listOf("/?s=$enc", "/search.php?q=$enc", "/")) {
+            val h = fetchHtmlSmart("$origin$path", "$origin/", 5200, allowWebView = true)
+            if (isDomainWorkingHtml(h)) {
+                searchPair = "$origin$path" to h!!
+                break
+            }
+        }
+        val (searchPageUrl, html) = searchPair ?: return out
+        val doc = runCatching { Jsoup.parse(html, searchPageUrl) }.getOrNull() ?: return out
         val detailPages = mutableListOf<Pair<Int, String>>()
-        val seen = HashSet<String>()
+        val seenPages = HashSet<String>()
         for (a in doc.select("a[href]")) {
             val href = a.absUrl("href").trim()
             val text = a.text().ifBlank { a.attr("title") }.replace(Regex("\\s+"), " ").trim()
             if (text.length < 3 || !ConnectivityRepository.isPublicHttpUrl(href)) continue
-            if (!seen.add(href)) continue
+            if (!seenPages.add(href)) continue
             val sc = scoreSearchTitleMatch(text, clean, year)
             if (sc >= 4) detailPages.add(sc to href)
         }
 
-        val out = mutableListOf<MovieStreamOption>()
+        val hlsPathRe = Pattern.compile("((?:https?://|//|/hls/)[^\"'\\s<>\\\\]+(?:/hls/[^\"'\\s<>\\\\]*|\\.m3u8|master\\.txt)(?:\\?[^\"'\\s<>\\\\]*)?)", Pattern.CASE_INSENSITIVE)
         for ((_, pageUrl) in detailPages.sortedByDescending { it.first }.take(2)) {
             val pageHtml = fetchHtmlSmart(pageUrl, origin, 5500, allowWebView = true) ?: continue
             val pageDoc = runCatching { Jsoup.parse(pageHtml, pageUrl) }.getOrNull() ?: continue
+            val unescaped = pageHtml.replace("\\/", "/")
 
-            val vm = VIDEO_EXTRACT_RE.matcher(pageHtml)
+            val vm = VIDEO_EXTRACT_RE.matcher(unescaped)
             while (vm.find() && out.size < 6) {
-                val media = vm.group(1) ?: continue
-                if (!ConnectivityRepository.isPublicHttpUrl(media)) continue
+                val media = vm.group(1)?.let { resolveMaybeRelativeUrl(pageUrl, it) } ?: continue
+                if (!seenUrls.add(media)) continue
                 val q = extractQuality("$media $clean")
                 out.add(
                     MovieStreamOption(
@@ -1724,23 +2504,54 @@ object MoviesRepository {
                         qualityLabel = q,
                         qualityRank = qualityRank(q),
                         directUrl = media,
-                        referer = pageUrl
+                        referer = pageUrl,
+                        userAgent = ConnectivityRepository.DESKTOP_BROWSER_UA,
+                        attachmentTag = "NetMirror HLS"
                     )
                 )
             }
 
-            for (a in pageDoc.select("a[href], iframe[src], video source[src], video[src]")) {
-                val cand = (a.absUrl("href").ifBlank { a.absUrl("src") }).trim()
-                if (!ConnectivityRepository.isPublicHttpUrl(cand)) continue
+            val hm = hlsPathRe.matcher(unescaped)
+            while (hm.find() && out.size < 8) {
+                val cand = hm.group(1)?.let { resolveMaybeRelativeUrl(pageUrl, it) } ?: continue
+                if (!seenUrls.add(cand)) continue
+                val q = extractQuality("$cand $clean")
+                out.add(
+                    MovieStreamOption(
+                        id = "netmirror_${Math.abs(cand.hashCode())}",
+                        title = "$clean · NetMirror HLS",
+                        displayTitle = "$q · NetMirror Direct",
+                        sourceAddon = "NetMirror",
+                        providerName = "NetMirror",
+                        qualityLabel = q,
+                        qualityRank = qualityRank(q),
+                        directUrl = cand,
+                        referer = pageUrl,
+                        userAgent = ConnectivityRepository.DESKTOP_BROWSER_UA,
+                        attachmentTag = "NetMirror HLS"
+                    )
+                )
+            }
+
+            for (a in pageDoc.select("a[href], iframe[src], video source[src], video[src], [data-src], [data-file]")) {
+                val rawAttr = a.absUrl("href")
+                    .ifBlank { a.absUrl("src") }
+                    .ifBlank { a.attr("data-src") }
+                    .ifBlank { a.attr("data-file") }
+                    .trim()
+                val cand = resolveMaybeRelativeUrl(pageUrl, rawAttr) ?: continue
+                if (!seenUrls.add(cand)) continue
                 val low = cand.lowercase(Locale.US)
                 val label = a.text().replace(Regex("\\s+"), " ").trim()
                 if (season > 0 && episode > 0 && label.isNotBlank() && episodeMatchScore(label, season, episode) < 0) continue
-                val isMedia = VIDEO_EXTRACT_RE.matcher(cand).find() ||
+                val isMedia = isDirectHlsOrVideoUrl(cand) ||
                     KNOWN_DIRECT_HOSTS.any { it in low } || KNOWN_WRAPPER_HOSTS.any { it in low } ||
-                    "watch" in low || "stream" in low || "play" in low || "download" in low
+                    "watch" in low || "stream" in low || "play" in low || "download" in low ||
+                    "playlist.php" in low || "embed" in low
                 if (!isMedia) continue
                 val q = extractQuality("$label $cand")
-                val isDirect = VIDEO_EXTRACT_RE.matcher(cand).find()
+                val isDirect = isDirectHlsOrVideoUrl(cand)
+                val parsed = parseEpisodeTag("$label $cand")
                 out.add(
                     MovieStreamOption(
                         id = "netmirror_${Math.abs(cand.hashCode())}",
@@ -1753,10 +2564,15 @@ object MoviesRepository {
                         directUrl = if (isDirect) cand else null,
                         pendingResolveUrl = if (!isDirect) cand else null,
                         needsResolve = !isDirect,
-                        referer = pageUrl
+                        referer = pageUrl,
+                        userAgent = ConnectivityRepository.DESKTOP_BROWSER_UA,
+                        season = parsed?.season,
+                        episode = parsed?.episodeStart?.takeIf { it > 0 },
+                        episodeEnd = parsed?.episodeEnd?.takeIf { it > 0 },
+                        attachmentTag = if (isDirect) "NetMirror HLS" else "NetMirror OTT"
                     )
                 )
-                if (out.size >= 8) break
+                if (out.size >= 12) break
             }
         }
         return out
@@ -1884,7 +2700,8 @@ object MoviesRepository {
         title: String,
         season: Int = 0,
         episode: Int = 0,
-        context: Context? = null
+        context: Context? = null,
+        isSeries: Boolean = false
     ): List<MovieStreamOption> {
         val out = mutableListOf<MovieStreamOption>()
         val clean = cleanSearchTitle(title)
@@ -1900,6 +2717,8 @@ object MoviesRepository {
                 "/search/?q=$encQ",
                 "/?s=$encQ",
                 if (hSlug.length >= 2) "/$hSlug-movie-download/" else null,
+                if (isSeries || season > 0) "/tamil-web-series/" else null,
+                if (isSeries || season > 0) "/web-series/" else null,
                 "/tamil-2026-movies/",
                 "/tamil-2025-movies/",
                 "/"
@@ -2052,7 +2871,7 @@ object MoviesRepository {
             "moviesda" in low -> "moviesda"
             "isaidub" in low -> "isaidub"
             "kuttymovies" in low -> "kuttymovies"
-            "netmirror" in low || "netfree" in low -> "netmirror"
+            "netmirror" in low || "netfree" in low || "net20." in low || "net22." in low || "net50." in low || "net51." in low -> "netmirror"
             else -> ""
         }
         val provider = MIRROR_LABELS[sourceKey]?.first ?: "Direct Mirror"
@@ -2065,10 +2884,11 @@ object MoviesRepository {
         val seen = HashSet<String>()
         val subPages = mutableListOf<Pair<String, String>>()
 
-        val vm = VIDEO_EXTRACT_RE.matcher(html)
+        val unescapedHtml = html.replace("\\/", "/")
+        val vm = VIDEO_EXTRACT_RE.matcher(unescapedHtml)
         while (vm.find() && out.size < 6) {
-            val media = vm.group(1) ?: continue
-            if (!ConnectivityRepository.isPublicHttpUrl(media) || !seen.add(media)) continue
+            val media = vm.group(1)?.let { resolveMaybeRelativeUrl(effectiveUrl, it) } ?: continue
+            if (!seen.add(media)) continue
             val q = extractQuality("$media $title")
             out.add(
                 MovieStreamOption(
@@ -2080,7 +2900,8 @@ object MoviesRepository {
                     qualityLabel = q,
                     qualityRank = qualityRank(q),
                     directUrl = media,
-                    referer = effectiveUrl
+                    referer = effectiveUrl,
+                    userAgent = ConnectivityRepository.DESKTOP_BROWSER_UA
                 )
             )
         }
@@ -2388,7 +3209,7 @@ object MoviesRepository {
         coroutineScope {
             targets.map { src ->
                 async {
-                    val res = fetchWithMirrorFailover(src, "/", context, timeoutMs = 4500, allowWebViewOnBackup = true)
+                    val res = fetchWithMirrorFailover(src, "/", context, timeoutMs = 4500, allowWebViewOnBackup = false)
                     if (res != null) {
                         activeMirrors[src] = res.first
                         mirrorVerifiedAt[src] = System.currentTimeMillis()
@@ -2405,12 +3226,14 @@ object MoviesRepository {
         ensureInitialized(context)
         if (clear || origin.isNullOrBlank()) {
             configuredMirrors.remove(source)
+            resolvedOriginCache.remove(source)
             activeMirrors[source] = DEFAULT_MIRRORS[source].orEmpty()
             mirrorVia[source] = "seed"
             mirrorVerifiedAt.remove(source)
         } else if (origin.trim().startsWith("https://")) {
             val clean = origin.trim().trimEnd('/')
             activeMirrors[source] = clean
+            resolvedOriginCache[source] = clean to System.currentTimeMillis()
             configuredMirrors.add(source)
             mirrorVia[source] = "manual"
             mirrorVerifiedAt[source] = System.currentTimeMillis()
@@ -2496,48 +3319,70 @@ object MoviesRepository {
     private data class ParsedEpisodeTag(
         val season: Int,
         val episodeStart: Int,
-        val episodeEnd: Int
+        val episodeEnd: Int,
+        val hasExplicitSeason: Boolean = true
     )
 
-    private fun parseEpisodeTag(text: String): ParsedEpisodeTag? {
+    private fun parseEpisodeTag(text: String, defaultSeason: Int = 1): ParsedEpisodeTag? {
         val m1 = SXXEXX_RE.matcher(text)
         if (m1.find()) {
-            val s = m1.group(1)?.toIntOrNull() ?: 1
+            val s = m1.group(1)?.toIntOrNull() ?: defaultSeason
             val e1 = m1.group(2)?.toIntOrNull() ?: return null
             val e2 = m1.group(3)?.toIntOrNull() ?: e1
-            return ParsedEpisodeTag(s, e1, maxOf(e1, e2))
+            return ParsedEpisodeTag(s, e1, maxOf(e1, e2), hasExplicitSeason = true)
+        }
+        val mWords = SEASON_EP_WORDS_RE.matcher(text)
+        if (mWords.find()) {
+            val s = mWords.group(1)?.toIntOrNull() ?: defaultSeason
+            val e1 = mWords.group(2)?.toIntOrNull() ?: return null
+            val e2 = mWords.group(3)?.toIntOrNull() ?: e1
+            return ParsedEpisodeTag(s, e1, maxOf(e1, e2), hasExplicitSeason = true)
+        }
+        val mx = X_FORMAT_RE.matcher(text)
+        if (mx.find()) {
+            val s = mx.group(1)?.toIntOrNull() ?: defaultSeason
+            val e1 = mx.group(2)?.toIntOrNull() ?: return null
+            val e2 = mx.group(3)?.toIntOrNull() ?: e1
+            return ParsedEpisodeTag(s, e1, maxOf(e1, e2), hasExplicitSeason = true)
         }
         val m2 = EP_ONLY_RE.matcher(text)
         if (m2.find()) {
-            val s = SEASON_ONLY_RE.matcher(text).let { sm ->
-                if (sm.find()) (sm.group(1) ?: sm.group(2))?.toIntOrNull() ?: 1 else 1
-            }
-            val e1 = m2.group(1)?.toIntOrNull() ?: return null
-            val e2 = m2.group(2)?.toIntOrNull() ?: e1
-            return ParsedEpisodeTag(s, e1, maxOf(e1, e2))
+            val sm = SEASON_ONLY_RE.matcher(text)
+            val explicitS = if (sm.find()) (sm.group(1) ?: sm.group(2))?.toIntOrNull() else null
+            val s = explicitS ?: defaultSeason
+            val e1 = (m2.group(1) ?: m2.group(3))?.toIntOrNull() ?: return null
+            val e2 = (m2.group(2) ?: m2.group(4))?.toIntOrNull() ?: e1
+            return ParsedEpisodeTag(s, e1, maxOf(e1, e2), hasExplicitSeason = explicitS != null)
         }
         return null
     }
 
-    private fun episodeMatchScore(text: String, targetSeason: Int, targetEpisode: Int): Int {
+    private fun episodeMatchScore(
+        text: String,
+        targetSeason: Int,
+        targetEpisode: Int,
+        defaultSeason: Int = 1
+    ): Int {
         val lower = text.lowercase(Locale.US)
-        val parsed = parseEpisodeTag(text)
+        val parsed = parseEpisodeTag(text, defaultSeason)
         if (parsed != null) {
-            if (parsed.season != targetSeason && SXXEXX_RE.matcher(text).find()) return -3
+            if (parsed.season != targetSeason && (parsed.hasExplicitSeason || defaultSeason != targetSeason)) return -4
             if (parsed.episodeStart == parsed.episodeEnd) {
                 return if (parsed.episodeStart == targetEpisode) {
-                    if (SXXEXX_RE.matcher(text).find()) 5 else 4
-                } else -2
+                    if (parsed.hasExplicitSeason) 6 else 4
+                } else -3
             }
-            if (targetEpisode in parsed.episodeStart..parsed.episodeEnd) return 2
-            return -2
+            if (targetEpisode in parsed.episodeStart..parsed.episodeEnd) return 3
+            return -3
         }
         val seasonM = SEASON_ONLY_RE.matcher(text)
         if (seasonM.find()) {
             val foundSeason = (seasonM.group(1) ?: seasonM.group(2))?.toIntOrNull()
-            if (foundSeason != null && foundSeason != targetSeason) return -2
+            if (foundSeason != null && foundSeason != targetSeason) return -3
             if ("complete" in lower || "all ep" in lower || "pack" in lower || "full season" in lower) return 2
+            return 1
         }
+        if (defaultSeason != targetSeason && defaultSeason > 1) return -2
         return 0
     }
 
@@ -2549,7 +3394,7 @@ object MoviesRepository {
             val matches = when (source) {
                 "tamilmv" -> "tamilmv" in host
                 "tamilblasters" -> "tamilblasters" in host
-                "netmirror" -> "netmirror" in host || "netfree" in host
+                "netmirror" -> "netmirror" in host || "netfree" in host || "net20." in host || "net22." in host || "net50." in host || "net51." in host
                 "moviesda" -> "moviesda" in host
                 "isaidub" -> "isaidub" in host
                 "kuttymovies" -> "kuttymovies" in host

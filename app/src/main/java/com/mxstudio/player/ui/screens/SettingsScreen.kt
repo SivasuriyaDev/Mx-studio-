@@ -95,7 +95,8 @@ fun SettingsScreen(
     onClearLogs: () -> Unit,
     onRefreshMirrors: (String?) -> Unit,
     onConfigureMirror: (String, String?, Boolean) -> Unit,
-    onSaveScraperConfig: (ScraperConfigPayload) -> Unit
+    onSaveScraperConfig: (ScraperConfigPayload) -> Unit,
+    onRequestMediaPermission: () -> Unit = {}
 ) {
     val strings = uiState.strings
     val settings = uiState.persisted.settings
@@ -141,22 +142,53 @@ fun SettingsScreen(
             }
         }
 
-        // 2. SAF Storage & Rescan
+        // 2. Media Permission Auto-Scan & SAF Storage
         item {
             SettingsCard(title = strings.storageBannerTitle, icon = { Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = MxCyan) }) {
                 Text(
-                    text = if (uiState.persisted.connectedTreeUri != null) "Folder linked via SAF persistent permission" else "No storage folder linked yet",
+                    text = when {
+                        uiState.hasMediaPermission && uiState.persisted.connectedTreeUri != null ->
+                            "Auto-scan active (media permission + SAF folder linked)"
+                        uiState.hasMediaPermission ->
+                            "Auto-scan active via media permission"
+                        uiState.persisted.connectedTreeUri != null ->
+                            "Folder linked via SAF persistent permission"
+                        else ->
+                            "No media permission or storage folder linked yet"
+                    },
                     color = MxTextSecondary,
                     style = MaterialTheme.typography.bodySmall
                 )
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { safTreeLauncher.launch(null) },
-                        colors = ButtonDefaults.buttonColors(containerColor = MxCyan, contentColor = MxCanvas)
-                    ) { Text(strings.connectStorageBtn) }
-                    if (uiState.persisted.connectedTreeUri != null) {
-                        OutlinedButton(onClick = onRescanSafTree) { Text("Re-Scan", color = MxCyan) }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!uiState.hasMediaPermission) {
+                        item {
+                            Button(
+                                onClick = onRequestMediaPermission,
+                                colors = ButtonDefaults.buttonColors(containerColor = MxCyan, contentColor = MxCanvas),
+                                modifier = Modifier.testTag("settings_allow_media_button")
+                            ) { Text("Allow Media Access") }
+                        }
+                    }
+                    item {
+                        if (uiState.hasMediaPermission) {
+                            OutlinedButton(onClick = { safTreeLauncher.launch(null) }) {
+                                Text("Select Folder", color = MxCyan)
+                            }
+                        } else {
+                            OutlinedButton(onClick = { safTreeLauncher.launch(null) }) {
+                                Text(strings.connectStorageBtn, color = MxCyan)
+                            }
+                        }
+                    }
+                    if (uiState.hasMediaPermission || uiState.persisted.connectedTreeUri != null) {
+                        item {
+                            Button(
+                                onClick = onRescanSafTree,
+                                colors = ButtonDefaults.buttonColors(containerColor = MxCyan, contentColor = MxCanvas),
+                                modifier = Modifier.testTag("settings_rescan_media_button")
+                            ) { Text("Re-Scan") }
+                        }
                     }
                 }
             }

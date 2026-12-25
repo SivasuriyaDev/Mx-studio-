@@ -154,7 +154,8 @@ fun FoldersScreen(
     onToggleResumePlayback: (Boolean) -> Unit,
     onResumeVideo: () -> Unit,
     onResumeAudio: () -> Unit,
-    onOpenAudioStudio: () -> Unit = {}
+    onOpenAudioStudio: () -> Unit = {},
+    onRequestMediaPermission: () -> Unit = {}
 ) {
     val strings = uiState.strings
     var searchQuery by remember { mutableStateOf("") }
@@ -185,12 +186,20 @@ fun FoldersScreen(
     val selectedFolder = uiState.selectedFolderName
     val selectedPlaylist = uiState.persisted.playlists.firstOrNull { it.id == uiState.selectedPlaylistId }
 
-    if (selectedIds.isNotEmpty()) {
-        BackHandler { selectedIds = emptySet() }
-    } else if (selectedFolder != null) {
-        BackHandler { onOpenFolder(null) }
-    } else if (selectedPlaylist != null) {
-        BackHandler { onSelectPlaylist(null) }
+    BackHandler(
+        enabled = selectedIds.isNotEmpty() ||
+            selectedFolder != null ||
+            selectedPlaylist != null ||
+            searchQuery.isNotBlank() ||
+            filterMode != LibraryFilterMode.ALL
+    ) {
+        when {
+            selectedIds.isNotEmpty() -> selectedIds = emptySet()
+            selectedFolder != null -> onOpenFolder(null)
+            selectedPlaylist != null -> onSelectPlaylist(null)
+            searchQuery.isNotBlank() -> searchQuery = ""
+            filterMode != LibraryFilterMode.ALL -> filterMode = LibraryFilterMode.ALL
+        }
     }
 
     val publicItems = remember(uiState.persisted.libraryItems) {
@@ -616,7 +625,7 @@ fun FoldersScreen(
 
                         // Quick Import / Storage Bar
                         item(key = "storage_bar") {
-                            if (uiState.persisted.connectedTreeUri == null) {
+                            if (!uiState.hasMediaPermission && uiState.persisted.connectedTreeUri == null) {
                                 Surface(
                                     color = MxSurface1,
                                     shape = RoundedCornerShape(18.dp),
@@ -632,18 +641,24 @@ fun FoldersScreen(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(strings.storageBannerTitle, color = MxTextPrimary, style = MaterialTheme.typography.titleSmall)
                                             Spacer(Modifier.height(2.dp))
-                                            Text(strings.storageBannerDesc, color = MxTextSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                "Allow media access to auto-scan all videos and music into folders.",
+                                                color = MxTextSecondary,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
                                         Spacer(Modifier.width(10.dp))
                                         Button(
-                                            onClick = { safTreeLauncher.launch(null) },
+                                            onClick = onRequestMediaPermission,
                                             colors = ButtonDefaults.buttonColors(containerColor = MxCyan, contentColor = MxCanvas),
                                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                            modifier = Modifier.testTag("scan_folder_button")
+                                            modifier = Modifier.testTag("allow_scan_media_button")
                                         ) {
-                                            Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(6.dp))
-                                            Text("Scan", fontWeight = FontWeight.Bold)
+                                            Text("Allow & Scan", fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -663,12 +678,15 @@ fun FoldersScreen(
                                         Icon(Icons.Filled.Folder, contentDescription = null, tint = MxEmerald, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(10.dp))
                                         Text(
-                                            "Device Storage Connected",
+                                            if (uiState.hasMediaPermission) "Auto-Scan Active" else "Device Storage Connected",
                                             color = MxTextPrimary,
                                             style = MaterialTheme.typography.bodySmall,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        TextButton(onClick = onRescanSafTree) {
+                                        TextButton(
+                                            onClick = onRescanSafTree,
+                                            modifier = Modifier.testTag("rescan_media_button")
+                                        ) {
                                             Icon(Icons.Filled.Refresh, contentDescription = null, tint = MxCyan, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(4.dp))
                                             Text("Re-Scan", color = MxCyan)

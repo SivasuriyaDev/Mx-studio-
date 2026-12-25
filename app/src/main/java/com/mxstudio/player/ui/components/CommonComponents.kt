@@ -321,7 +321,6 @@ fun MxBottomBar(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
         // Clean full-width floating dark glass pill housing the 6 main tabs

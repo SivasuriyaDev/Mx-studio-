@@ -87,7 +87,9 @@ fun YouTubeTrailerDialog(
         )
     }
     var mirrorIdx by remember(safeYtId) { mutableIntStateOf(0) }
-    var loadedKey by remember { mutableStateOf("") }
+    var loadedKey by remember(safeYtId) { mutableStateOf("") }
+    var rendererDead by remember(safeYtId) { mutableStateOf(false) }
+    var isDestroyed by remember(safeYtId) { mutableStateOf(false) }
 
     fun advanceMirror() {
         if (embedMirrors.isNotEmpty() && mirrorIdx < embedMirrors.lastIndex) {
@@ -95,7 +97,7 @@ fun YouTubeTrailerDialog(
         }
     }
 
-    val webView = remember {
+    val webView = remember(safeYtId) {
         WebView(context).apply {
             setBackgroundColor(AndroidColor.BLACK)
             layoutParams = FrameLayout.LayoutParams(
@@ -109,18 +111,29 @@ fun YouTubeTrailerDialog(
             settings.userAgentString = ConnectivityRepository.BROWSER_UA
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.javaScriptCanOpenWindowsAutomatically = false
+            settings.setSupportMultipleWindows(false)
             settings.mediaPlaybackRequiresUserGesture = false
-            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                settings.safeBrowsingEnabled = true
+                runCatching {
+                    setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                }
+            }
             webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val urlStr = request?.url?.toString().orEmpty()
                     val host = request?.url?.host?.lowercase(Locale.US).orEmpty()
                     if (host.contains("accounts.google.") || host.contains("consent.youtube.")) {
                         advanceMirror()
                         return true
                     }
                     val scheme = request?.url?.scheme?.lowercase(Locale.US).orEmpty()
-                    return scheme != "https" && scheme != "http"
+                    return scheme != "https" || !ConnectivityRepository.isPublicHttpUrl(urlStr)
                 }
 
                 override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
@@ -139,10 +152,13 @@ fun YouTubeTrailerDialog(
 
                 @SuppressLint("NewApi")
                 override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                    runCatching {
-                        view?.stopLoading()
-                        (view?.parent as? ViewGroup)?.removeView(view)
-                        view?.destroy()
+                    rendererDead = true
+                    if (!isDestroyed) {
+                        isDestroyed = true
+                        runCatching {
+                            (view?.parent as? ViewGroup)?.removeView(view)
+                            view?.destroy()
+                        }
                     }
                     onClose()
                     return true
@@ -154,11 +170,12 @@ fun YouTubeTrailerDialog(
     val currentMirror = embedMirrors.getOrNull(mirrorIdx)
 
     LaunchedEffect(safeYtId, mirrorIdx, currentMirror?.second) {
+        if (rendererDead || isDestroyed) return@LaunchedEffect
         val url = currentMirror?.second ?: return@LaunchedEffect
         val key = "$url#$mirrorIdx"
         if (loadedKey != key) {
             loadedKey = key
-            if (currentMirror?.first == "YouTube") {
+            if (currentMirror.first == "YouTube") {
                 val html = """
                     <!DOCTYPE html><html><head>
                     <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no">
@@ -168,9 +185,9 @@ fun YouTubeTrailerDialog(
                     <iframe src="$url" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>
                     </body></html>
                 """.trimIndent()
-                webView.loadDataWithBaseURL("https://mxstudio.app/", html, "text/html", "UTF-8", null)
+                runCatching { webView.loadDataWithBaseURL("https://mxstudio.app/", html, "text/html", "UTF-8", null) }
             } else {
-                webView.loadUrl(url)
+                runCatching { webView.loadUrl(url) }
             }
         }
     }
@@ -199,14 +216,18 @@ fun YouTubeTrailerDialog(
         """.trimIndent()
         var pendingTicks = 0
         repeat(8) {
-            delay(1100L)
-            webView.evaluateJavascript(checkJs) { res ->
-                val clean = res?.trim('"').orEmpty()
-                if (clean == "BOT") {
-                    advanceMirror()
-                } else if (clean == "PENDING") {
-                    pendingTicks += 1
-                    if (pendingTicks >= 5) advanceMirror()
+            delay(750L)
+            if (rendererDead || isDestroyed) return@LaunchedEffect
+            runCatching {
+                webView.evaluateJavascript(checkJs) { res ->
+                    if (rendererDead || isDestroyed) return@evaluateJavascript
+                    val clean = res?.trim('"').orEmpty()
+                    if (clean == "BOT") {
+                        advanceMirror()
+                    } else if (clean == "PENDING") {
+                        pendingTicks += 1
+                        if (pendingTicks >= 3) advanceMirror()
+                    }
                 }
             }
         }
@@ -214,13 +235,19 @@ fun YouTubeTrailerDialog(
 
     DisposableEffect(safeYtId) {
         onDispose {
-            runCatching {
-                webView.stopLoading()
-                webView.webChromeClient = null
-                webView.webViewClient = WebViewClient()
-                webView.onPause()
-                webView.removeAllViews()
-                webView.destroy()
+            if (!isDestroyed) {
+                isDestroyed = true
+                runCatching {
+                    if (!rendererDead) {
+                        webView.stopLoading()
+                        webView.webChromeClient = null
+                        webView.webViewClient = WebViewClient()
+                        webView.onPause()
+                    }
+                    (webView.parent as? ViewGroup)?.removeView(webView)
+                    webView.removeAllViews()
+                    webView.destroy()
+                }
             }
         }
     }

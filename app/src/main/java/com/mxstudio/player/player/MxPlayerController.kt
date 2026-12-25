@@ -56,6 +56,8 @@ data class PlayerPlaybackSnapshot(
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
+    val bufferedPositionMs: Long = 0L,
+    val bufferedPercentage: Int = 0,
     val durationMs: Long = 0L,
     val playbackSpeed: Float = 1.0f,
     val errorMessage: String? = null,
@@ -63,7 +65,9 @@ data class PlayerPlaybackSnapshot(
     val isDemoVisualMode: Boolean = false,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
-    val videoPixelRatio: Float = 1.0f
+    val videoPixelRatio: Float = 1.0f,
+    val videoCodecLabel: String = "",
+    val audioCodecLabel: String = ""
 )
 
 @OptIn(UnstableApi::class)
@@ -134,6 +138,34 @@ class MxPlayerController(context: Context) {
             return instance ?: synchronized(this) {
                 instance ?: MxPlayerController(context.applicationContext).also { instance = it }
             }
+        }
+
+        fun isDisallowedPrivateFilePath(context: Context, rawPath: String?): Boolean {
+            if (rawPath.isNullOrBlank()) return true
+            return runCatching {
+                val appContext = context.applicationContext
+                val target = File(rawPath).canonicalPath
+                val dataRoot = appContext.applicationInfo.dataDir?.let { File(it).canonicalPath }
+                    ?: return@runCatching false
+                val allowedAppDirs = listOf(
+                    File(appContext.cacheDir, "torrent_stream").canonicalPath,
+                    File(appContext.filesDir, "downloads").canonicalPath,
+                    appContext.cacheDir.canonicalPath + File.separator + "demo_"
+                )
+                if (target.startsWith(dataRoot + File.separator) || target == dataRoot) {
+                    allowedAppDirs.none { allowed ->
+                        target == allowed || target.startsWith(allowed + File.separator) ||
+                            (allowed.endsWith("demo_") && target.startsWith(allowed))
+                    }
+                } else {
+                    false
+                }
+            }.getOrDefault(true)
+        }
+
+        fun isDisallowedPrivateFileUri(context: Context, uri: Uri): Boolean {
+            return uri.scheme.equals("file", ignoreCase = true) &&
+                isDisallowedPrivateFilePath(context, uri.path)
         }
     }
 
@@ -220,8 +252,19 @@ class MxPlayerController(context: Context) {
 
             override fun onTracksChanged(tracks: Tracks) {
                 val list = mutableListOf<EmbeddedAudioTrackInfo>()
+                var detectedVideoCodec = ""
+                var detectedAudioCodec = ""
                 tracks.groups.forEachIndexed { gIdx, group ->
-                    if (group.type == C.TRACK_TYPE_AUDIO) {
+                    if (group.type == C.TRACK_TYPE_VIDEO) {
+                        for (tIdx in 0 until group.length) {
+                            if (group.isTrackSelected(tIdx) || detectedVideoCodec.isEmpty()) {
+                                val fmt = group.getTrackFormat(tIdx)
+                                detectedVideoCodec = fmt.codecs?.substringBefore('.')?.uppercase()
+                                    ?: fmt.sampleMimeType?.substringAfter('/')?.uppercase()
+                                    ?: ""
+                            }
+                        }
+                    } else if (group.type == C.TRACK_TYPE_AUDIO) {
                         for (tIdx in 0 until group.length) {
                             val fmt = group.getTrackFormat(tIdx)
                             val label = listOfNotNull(
@@ -229,18 +272,30 @@ class MxPlayerController(context: Context) {
                                 fmt.language?.uppercase()?.takeIf { it.isNotBlank() },
                                 fmt.codecs?.takeIf { it.isNotBlank() }
                             ).joinToString(" · ").ifBlank { "Track ${list.size + 1}" }
+                            val selected = group.isTrackSelected(tIdx)
+                            if (selected || detectedAudioCodec.isEmpty()) {
+                                detectedAudioCodec = fmt.codecs?.substringBefore('.')?.uppercase()
+                                    ?: fmt.sampleMimeType?.substringAfter('/')?.uppercase()
+                                    ?: ""
+                            }
                             list.add(
                                 EmbeddedAudioTrackInfo(
                                     groupIndex = gIdx,
                                     trackIndex = tIdx,
                                     label = label,
-                                    selected = group.isTrackSelected(tIdx)
+                                    selected = selected
                                 )
                             )
                         }
                     }
                 }
-                _snapshot.update { it.copy(embeddedAudioTracks = list) }
+                _snapshot.update {
+                    it.copy(
+                        embeddedAudioTracks = list,
+                        videoCodecLabel = detectedVideoCodec,
+                        audioCodecLabel = detectedAudioCodec
+                    )
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -284,7 +339,18 @@ class MxPlayerController(context: Context) {
             uri = Uri.fromFile(demoFile)
             isDemoMode = item.kind == MediaKind.VIDEO
         } else {
-            uri = Uri.parse(src)
+            val parsed = Uri.parse(src)
+            if (parsed.scheme.equals("file", ignoreCase = true) && isDisallowedPrivateFilePath(parsed.path)) {
+                _snapshot.update {
+                    it.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        errorMessage = "Blocked unsafe file path"
+                    )
+                }
+                return
+            }
+            uri = parsed
             isDemoMode = false
         }
 
@@ -442,11 +508,15 @@ class MxPlayerController(context: Context) {
     fun syncSnapshot() {
         val p = exoPlayer ?: return
         val dur = p.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
+        val pos = p.currentPosition.coerceAtLeast(0L)
+        val bufPos = p.bufferedPosition.takeIf { it != C.TIME_UNSET && it >= 0L } ?: pos
         _snapshot.update {
             it.copy(
                 isPlaying = p.isPlaying,
                 isBuffering = p.playbackState == Player.STATE_BUFFERING,
-                positionMs = p.currentPosition.coerceAtLeast(0L),
+                positionMs = pos,
+                bufferedPositionMs = bufPos,
+                bufferedPercentage = p.bufferedPercentage.coerceIn(0, 100),
                 durationMs = dur,
                 playbackSpeed = p.playbackParameters.speed
             )
@@ -458,14 +528,45 @@ class MxPlayerController(context: Context) {
         _snapshot.update { it.copy(isPlaying = false, isBuffering = false) }
     }
 
+    fun resetSnapshotForPendingStream() {
+        exoPlayer?.stop()
+        exoPlayer?.clearMediaItems()
+        _snapshot.update {
+            it.copy(
+                isPlaying = false,
+                isBuffering = true,
+                positionMs = 0L,
+                bufferedPositionMs = 0L,
+                bufferedPercentage = 0,
+                durationMs = 0L,
+                errorMessage = null,
+                embeddedAudioTracks = emptyList(),
+                isDemoVisualMode = false,
+                videoWidth = 0,
+                videoHeight = 0
+            )
+        }
+    }
+
     private fun buildClearKeyDrmManager(kidHex: String, keyHex: String): DefaultDrmSessionManager {
         val kidB64 = hexToBase64Url(kidHex)
         val keyB64 = hexToBase64Url(keyHex)
-        val json = """{"keys":[{"kty":"oct","k":"$keyB64","kid":"$kidB64"}],"type":"temporary"}"""
+        require(isValidBase64Url(kidB64) && isValidBase64Url(keyB64)) { "Invalid ClearKey parameters" }
+        val keyObj = org.json.JSONObject()
+            .put("kty", "oct")
+            .put("k", keyB64)
+            .put("kid", kidB64)
+        val json = org.json.JSONObject()
+            .put("keys", org.json.JSONArray().put(keyObj))
+            .put("type", "temporary")
+            .toString()
         return DefaultDrmSessionManager.Builder()
             .setUuidAndExoMediaDrmProvider(C.CLEARKEY_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
             .build(LocalMediaDrmCallback(json.toByteArray(Charsets.UTF_8)))
     }
+
+    private fun isValidBase64Url(value: String): Boolean =
+        value.isNotEmpty() && value.length <= 128 && Regex("^[A-Za-z0-9_-]+$").matches(value)
 
     private fun hexToBase64Url(input: String): String {
         val clean = input.trim().replace("-", "")
@@ -543,6 +644,9 @@ class MxPlayerController(context: Context) {
         if (item.kind != MediaKind.AUDIO || (!src.startsWith("content://") && !src.startsWith("file://"))) {
             return null
         }
+        if (src.startsWith("file://") && isDisallowedPrivateFilePath(Uri.parse(src).path)) {
+            return null
+        }
         val cacheDir = File(appContext.cacheDir, "covers").apply { mkdirs() }
         val artFile = File(cacheDir, "art_${item.id.hashCode()}.jpg")
         if (artFile.exists() && artFile.length() > 0L) {
@@ -554,7 +658,7 @@ class MxPlayerController(context: Context) {
                 if (src.startsWith("content://")) {
                     mmr.setDataSource(appContext, Uri.parse(src))
                 } else {
-                    mmr.setDataSource(Uri.parse(src).path ?: src)
+                    mmr.setDataSource(Uri.parse(src).path ?: return@runCatching null)
                 }
                 val bytes = mmr.embeddedPicture ?: return@runCatching null
                 FileOutputStream(artFile).use { it.write(bytes) }
@@ -564,6 +668,9 @@ class MxPlayerController(context: Context) {
             }
         }.getOrNull()
     }
+
+    private fun isDisallowedPrivateFilePath(rawPath: String?): Boolean =
+        Companion.isDisallowedPrivateFilePath(appContext, rawPath)
 
     private fun releasePlayerOnly() {
         exoPlayer?.release()

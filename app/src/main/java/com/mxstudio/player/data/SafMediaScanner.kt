@@ -73,12 +73,35 @@ object SafMediaScanner {
         byId.values.toList()
     }
 
+    fun hasMediaPermission(context: Context): Boolean {
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.READ_MEDIA_VIDEO
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED ||
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.READ_MEDIA_AUDIO
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        } else {
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun extractFolderFromRelativePath(relativePath: String?, fallback: String): String {
+        val clean = relativePath?.trim()?.trim('/')?.takeIf { it.isNotBlank() } ?: return fallback
+        return clean.substringAfterLast('/').takeIf { it.isNotBlank() } ?: fallback
+    }
+
     private fun scanAccessibleMediaStore(context: Context): List<MediaItem> {
         val out = mutableListOf<MediaItem>()
         val df = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
-        fun queryCollection(collection: Uri, kind: MediaKind) {
-            val proj = arrayOf(
+        fun queryCollection(collection: Uri, kind: MediaKind, maxItems: Int) {
+            val cols = mutableListOf(
                 MediaStore.MediaColumns._ID,
                 MediaStore.MediaColumns.DISPLAY_NAME,
                 MediaStore.MediaColumns.TITLE,
@@ -86,10 +109,21 @@ object SafMediaScanner {
                 MediaStore.MediaColumns.DATE_MODIFIED,
                 MediaStore.MediaColumns.DURATION
             )
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                cols.add(MediaStore.MediaColumns.RELATIVE_PATH)
+                cols.add(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+            }
+            if (kind == MediaKind.VIDEO) {
+                cols.add(MediaStore.Video.Media.WIDTH)
+                cols.add(MediaStore.Video.Media.HEIGHT)
+            } else {
+                cols.add(MediaStore.Audio.Media.ARTIST)
+                cols.add(MediaStore.Audio.Media.ALBUM)
+            }
             runCatching {
                 context.contentResolver.query(
                     collection,
-                    proj,
+                    cols.toTypedArray(),
                     null,
                     null,
                     "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
@@ -100,33 +134,65 @@ object SafMediaScanner {
                     val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
                     val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
                     val durCol = cursor.getColumnIndex(MediaStore.MediaColumns.DURATION)
+                    val relCol = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                    } else -1
+                    val bucketCol = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                    } else -1
+                    val widthCol = if (kind == MediaKind.VIDEO) cursor.getColumnIndex(MediaStore.Video.Media.WIDTH) else -1
+                    val heightCol = if (kind == MediaKind.VIDEO) cursor.getColumnIndex(MediaStore.Video.Media.HEIGHT) else -1
+                    val artistCol = if (kind == MediaKind.AUDIO) cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST) else -1
+                    val albumCol = if (kind == MediaKind.AUDIO) cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM) else -1
+
                     var count = 0
-                    while (cursor.moveToNext() && count < 400) {
+                    while (cursor.moveToNext() && count < maxItems) {
                         val rowId = if (idCol >= 0) cursor.getLong(idCol) else continue
-                        val contentUri = Uri.withAppendedPath(collection, rowId.toString())
+                        val contentUri = android.content.ContentUris.withAppendedId(collection, rowId)
                         val filename = (if (nameCol >= 0) cursor.getString(nameCol) else null)
                             ?.takeIf { it.isNotBlank() } ?: "media_$rowId"
+                        if (filename.startsWith(".")) continue
                         val rawTitle = (if (titleCol >= 0) cursor.getString(titleCol) else null)
                             ?.takeIf { it.isNotBlank() } ?: filename.substringBeforeLast('.')
                         val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
                         val modSec = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
                         val durMs = if (durCol >= 0) cursor.getLong(durCol) else 0L
+                        val defaultFolder = if (kind == MediaKind.AUDIO) "Device Music" else "Device Videos"
+                        val bucketName = (if (bucketCol >= 0) cursor.getString(bucketCol) else null)
+                            ?.takeIf { it.isNotBlank() }
+                        val relPath = if (relCol >= 0) cursor.getString(relCol) else null
+                        val folderName = bucketName ?: extractFolderFromRelativePath(relPath, defaultFolder)
+
                         val extUp = filename.substringAfterLast('.', if (kind == MediaKind.AUDIO) "AUDIO" else "VIDEO")
                             .uppercase(Locale.US)
-                        val uriStr = contentUri.toString()
+                        val w = if (widthCol >= 0) cursor.getInt(widthCol) else 0
+                        val h = if (heightCol >= 0) cursor.getInt(heightCol) else 0
+                        val artist = (if (artistCol >= 0) cursor.getString(artistCol) else null)
+                            ?.trim()?.takeIf { it.isNotBlank() && !it.equals("<unknown>", true) }
+                        val album = (if (albumCol >= 0) cursor.getString(albumCol) else null)
+                            ?.trim()?.takeIf { it.isNotBlank() && !it.equals("<unknown>", true) }
+
+                        val resolutionLabel = when {
+                            kind == MediaKind.VIDEO && w > 0 && h > 0 -> "${w}x${h}"
+                            kind == MediaKind.AUDIO -> "$extUp Audio"
+                            else -> "Local $extUp"
+                        }
+
                         out.add(
                             MediaItem(
                                 id = "ms_${kind.name.lowercase(Locale.US)}_$rowId",
                                 title = rawTitle,
+                                artist = artist,
+                                album = album,
                                 filename = filename,
-                                folder = if (kind == MediaKind.AUDIO) "Device Music" else "Device Videos",
+                                folder = folderName,
                                 kind = kind,
                                 durationSec = (durMs / 1000.0).roundToInt().coerceAtLeast(0),
                                 sizeBytes = size,
-                                resolution = if (kind == MediaKind.AUDIO) "$extUp Audio" else "Local $extUp",
+                                resolution = resolutionLabel,
                                 codec = extUp,
                                 dateAdded = df.format(Date(if (modSec > 0L) modSec * 1000L else System.currentTimeMillis())),
-                                sourceUrl = uriStr,
+                                sourceUrl = contentUri.toString(),
                                 isLocalImport = true,
                                 audioTracks = listOf(if (kind == MediaKind.AUDIO) "Stereo ($extUp)" else "Default ($extUp)")
                             )
@@ -137,8 +203,8 @@ object SafMediaScanner {
             }
         }
 
-        queryCollection(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, MediaKind.VIDEO)
-        queryCollection(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, MediaKind.AUDIO)
+        queryCollection(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, MediaKind.VIDEO, maxItems = 1500)
+        queryCollection(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, MediaKind.AUDIO, maxItems = 2000)
         return out
     }
 
@@ -392,10 +458,22 @@ object SafMediaScanner {
         return tracks
     }
 
+    private const val MAX_SUBTITLE_BYTES = 4 * 1024 * 1024
+
     fun readTextFromUri(context: Context, uri: Uri): String? {
         return runCatching {
             context.contentResolver.openInputStream(uri)?.use { stream ->
-                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText()
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_SUBTITLE_BYTES) return null
+                    out.write(buf, 0, read)
+                }
+                out.toString(Charsets.UTF_8.name())
             }
         }.getOrNull()
     }
