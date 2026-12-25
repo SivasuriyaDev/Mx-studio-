@@ -13,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
@@ -21,12 +22,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
@@ -43,11 +51,14 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mxstudio.player.model.ActiveTab
+import com.mxstudio.player.player.TorrentPhase
 import com.mxstudio.player.ui.MainViewModel
 import com.mxstudio.player.ui.components.MiniPlayerBar
 import com.mxstudio.player.ui.components.MxBottomBar
 import com.mxstudio.player.ui.components.MxNavigationRail
+import com.mxstudio.player.ui.components.QuickAddActionDialog
 import com.mxstudio.player.ui.components.StreamUrlDialog
+import com.mxstudio.player.ui.components.TorrentBufferingDialog
 import com.mxstudio.player.ui.components.YouTubeTrailerDialog
 import com.mxstudio.player.ui.player.AudioStudioSheet
 import com.mxstudio.player.ui.player.PlayerScreen
@@ -58,8 +69,12 @@ import com.mxstudio.player.ui.screens.MoviesScreen
 import com.mxstudio.player.ui.screens.MusicScreen
 import com.mxstudio.player.ui.screens.SettingsScreen
 import com.mxstudio.player.ui.screens.VaultScreen
+import com.mxstudio.player.ui.theme.MxAmberLight
 import com.mxstudio.player.ui.theme.MxCanvas
 import com.mxstudio.player.ui.theme.MxStudioTheme
+import com.mxstudio.player.ui.theme.MxSurface1
+import com.mxstudio.player.ui.theme.MxTextPrimary
+import com.mxstudio.player.ui.theme.MxTextSecondary
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
@@ -139,9 +154,20 @@ private fun MxStudioRoot(
 
     val hostContext = LocalContext.current
     var askedNotifPermission by remember { mutableStateOf(false) }
+    var showQuickAddDialog by remember { mutableStateOf(false) }
+    var showQuickCreatePlaylistDialog by remember { mutableStateOf(false) }
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
+    val quickSafTreeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) viewModel.connectAndScanSafFolder(uri)
+    }
+    val quickDocPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) viewModel.importPickedMediaUris(uris)
+    }
+    val quickPhotoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
+        if (uris.isNotEmpty()) viewModel.importPickedMediaUris(uris)
+    }
 
     LaunchedEffect(uiState.activePlayerRequest?.item?.id) {
         if (uiState.activePlayerRequest != null &&
@@ -201,7 +227,9 @@ private fun MxStudioRoot(
                             onSelect = { tab ->
                                 if (uiState.selectedMovie != null) viewModel.closeMovieDetail()
                                 viewModel.selectTab(tab)
-                            }
+                            },
+                            onOpenDsp = { viewModel.setShowAudioStudio(true) },
+                            onQuickAdd = { showQuickAddDialog = true }
                         )
                     }
                 }
@@ -247,7 +275,11 @@ private fun MxStudioRoot(
                                 onDeleteFolder = viewModel::deleteFolder,
                                 onCreatePlaylist = viewModel::createPlaylist,
                                 onAddToPlaylist = viewModel::addItemsToPlaylist,
-                                onDeletePlaylist = viewModel::deletePlaylist
+                                onDeletePlaylist = viewModel::deletePlaylist,
+                                onToggleResumePlayback = viewModel::setResumePlaybackEnabled,
+                                onResumeVideo = viewModel::resumeLastVideo,
+                                onResumeAudio = viewModel::resumeLastAudio,
+                                onOpenAudioStudio = { viewModel.setShowAudioStudio(true) }
                             )
 
                             ActiveTab.MUSIC -> MusicScreen(
@@ -347,11 +379,16 @@ private fun MxStudioRoot(
         // Full-Screen Player Overlay
         val activeReq = uiState.activePlayerRequest
         if (activeReq != null && !uiState.isMiniPlayer) {
+            val dsp = uiState.persisted.dspState
+            val dspActive = !dsp.masterBypass && (dsp.eqEnabled || dsp.bassEnabled || dsp.spatialEnabled || dsp.tubeEnabled || dsp.reverbEnabled)
             PlayerScreen(
                 request = activeReq,
                 controller = viewModel.playerController,
                 snapshot = snapshot,
                 queueItems = uiState.queueItems,
+                playlists = uiState.persisted.playlists,
+                isDspActive = dspActive,
+                isDolbyAtmosActive = !dsp.masterBypass && dsp.spatialEnabled,
                 shuffleEnabled = uiState.persisted.shuffleEnabled,
                 repeatMode = uiState.persisted.repeatMode,
                 decoderMode = uiState.persisted.settings.defaultDecoder,
@@ -374,6 +411,9 @@ private fun MxStudioRoot(
                 onAddBookmark = viewModel::addBookmarkAtCurrentPosition,
                 onDeleteBookmark = viewModel::deleteBookmark,
                 onImportSubtitleTrack = viewModel::addSubtitleTrackToCurrent,
+                onToggleFavorite = viewModel::toggleFavorite,
+                onAddToPlaylist = { playlistId, itemId -> viewModel.addItemsToPlaylist(playlistId, setOf(itemId)) },
+                onCreatePlaylist = { name, itemId -> viewModel.createPlaylist(name, listOf(itemId)) },
                 onOpenAudioStudio = { viewModel.setShowAudioStudio(true) },
                 onRequestPip = onRequestPip
             )
@@ -406,6 +446,70 @@ private fun MxStudioRoot(
             YouTubeTrailerDialog(
                 trailer = ytFallback,
                 onClose = viewModel::closeFallbackTrailer
+            )
+        }
+
+        // In-App Torrent Streaming Buffer Dialog
+        val tState = uiState.torrentState
+        if (tState.isActive && tState.phase != TorrentPhase.READY && tState.phase != TorrentPhase.IDLE) {
+            TorrentBufferingDialog(
+                state = tState,
+                onCancel = viewModel::cancelTorrentStream,
+                onOpenExternal = viewModel::openActiveTorrentExternally
+            )
+        }
+
+        // Dock Quick Add Action Dialog
+        if (showQuickAddDialog) {
+            QuickAddActionDialog(
+                onDismiss = { showQuickAddDialog = false },
+                onScanFolder = { quickSafTreeLauncher.launch(null) },
+                onOpenFile = { quickDocPickerLauncher.launch(arrayOf("video/*", "audio/*")) },
+                onPickGallery = {
+                    quickPhotoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                    )
+                },
+                onOpenStreamUrl = { viewModel.setShowStreamUrlDialog(true) },
+                onCreatePlaylist = { showQuickCreatePlaylistDialog = true }
+            )
+        }
+
+        // Quick Create Playlist Dialog
+        if (showQuickCreatePlaylistDialog) {
+            var newPlaylistName by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { showQuickCreatePlaylistDialog = false },
+                containerColor = MxSurface1,
+                title = { Text("Create Playlist", color = MxTextPrimary) },
+                text = {
+                    OutlinedTextField(
+                        value = newPlaylistName,
+                        onValueChange = { newPlaylistName = it },
+                        label = { Text("Playlist Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (newPlaylistName.isNotBlank()) {
+                                viewModel.createPlaylist(newPlaylistName.trim(), emptyList())
+                                showQuickCreatePlaylistDialog = false
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MxAmberLight,
+                            contentColor = MxCanvas
+                        )
+                    ) { Text("Create") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showQuickCreatePlaylistDialog = false }) {
+                        Text("Cancel", color = MxTextSecondary)
+                    }
+                }
             )
         }
     }

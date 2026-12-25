@@ -132,7 +132,8 @@ fun MovieDetailScreen(
                             useEmbedFallback = uiState.inlineTrailerUseEmbedFallback,
                             onBack = onBack,
                             onClose = onCloseTrailer,
-                            onFallbackEmbed = onFallbackTrailerEmbed
+                            onFallbackEmbed = onFallbackTrailerEmbed,
+                            posterUrl = movie.backgroundUrl ?: movie.posterUrl
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -287,11 +288,26 @@ fun MovieDetailScreen(
             // Watch Now + Download CTA + Overview
             item {
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    val primaryStream = filteredStreams.firstOrNull {
-                        !it.directUrl.isNullOrBlank() || !it.pendingResolveUrl.isNullOrBlank()
-                    } ?: filteredStreams.firstOrNull() ?: uiState.movieStreams.firstOrNull()
-                    val primaryCanDownload = primaryStream != null &&
-                        (!primaryStream.directUrl.isNullOrBlank() || !primaryStream.pendingResolveUrl.isNullOrBlank())
+                    fun isTorrentHref(u: String?): Boolean {
+                        if (u.isNullOrBlank()) return false
+                        val low = u.lowercase()
+                        return low.startsWith("magnet:") || ".torrent" in low ||
+                            "attachment.php" in low || "applications/core/interface/file" in low
+                    }
+                    fun isDirectInstantStream(s: com.mxstudio.player.model.MovieStreamOption): Boolean =
+                        !s.isTorrentFile && !s.directUrl.isNullOrBlank() && !isTorrentHref(s.directUrl)
+                    fun isDirectHostStream(s: com.mxstudio.player.model.MovieStreamOption): Boolean =
+                        !s.isTorrentFile && !s.pendingResolveUrl.isNullOrBlank() && !isTorrentHref(s.pendingResolveUrl)
+
+                    val primaryStream = filteredStreams.firstOrNull { isDirectInstantStream(it) }
+                        ?: filteredStreams.firstOrNull { isDirectHostStream(it) }
+                        ?: uiState.movieStreams.firstOrNull { isDirectInstantStream(it) }
+                        ?: uiState.movieStreams.firstOrNull { isDirectHostStream(it) }
+                        ?: filteredStreams.firstOrNull()
+                        ?: uiState.movieStreams.firstOrNull()
+                    val primaryIsDirect = primaryStream != null &&
+                        (isDirectInstantStream(primaryStream) || isDirectHostStream(primaryStream))
+                    val primaryCanDownload = primaryIsDirect
                     val isPrimaryDownloading = primaryStream != null && uiState.downloadingStreamId == primaryStream.id
                     val isPrimaryQueued = primaryStream != null && primaryStream.id in uiState.queuedDownloadIds
 
@@ -319,11 +335,12 @@ fun MovieDetailScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     if (primaryStream != null) {
-                                        "Watch Now (${primaryStream.qualityLabel} · ${primaryStream.audioLabel})"
+                                        val prefix = if (primaryIsDirect) "Watch Direct" else "Stream Torrent"
+                                        "$prefix (${primaryStream.qualityLabel} · ${primaryStream.audioLabel})"
                                     } else if (uiState.movieDetailLoading) {
                                         "Scanning Mirrors & Streams..."
                                     } else {
-                                        "No Direct Streams Found"
+                                        "No Streams Found"
                                     },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -369,23 +386,47 @@ fun MovieDetailScreen(
                 }
             }
 
-            // Trailers
+            // Trailers (Tamil Filter with English-Only Fallback)
             if (uiState.movieTrailers.isNotEmpty()) {
                 item {
+                    val hasTamilTrailer = uiState.movieTrailers.any { it.language.equals("Tamil", true) }
                     Column {
-                        Text(
-                            text = uiState.strings.watchTrailer,
-                            color = MxTextPrimary,
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = uiState.strings.watchTrailer,
+                                color = MxTextPrimary,
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Surface(
+                                color = if (hasTamilTrailer) MxEmerald.copy(alpha = 0.16f) else MxCyan.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (hasTamilTrailer) MxEmerald.copy(alpha = 0.55f) else MxCyan.copy(alpha = 0.55f)
+                                ),
+                                modifier = Modifier.testTag("trailer_language_filter_badge")
+                            ) {
+                                Text(
+                                    text = if (hasTamilTrailer) "Tamil Trailer Only" else "English Fallback",
+                                    color = if (hasTamilTrailer) MxEmerald else MxCyan,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(uiState.movieTrailers, key = { it.id }) { tr ->
                                 val isActiveInline = uiState.inlineTrailer?.id == tr.id
-                                val isLoadingTrailer = isActiveInline && uiState.inlineTrailerLoading
                                 Surface(
                                     color = MxSurface1,
                                     shape = RoundedCornerShape(12.dp),
@@ -415,15 +456,22 @@ fun MovieDetailScreen(
                                                     .background(Color.Black.copy(alpha = 0.65f)),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                if (isLoadingTrailer) {
-                                                    CircularProgressIndicator(
-                                                        modifier = Modifier.size(20.dp),
-                                                        strokeWidth = 2.dp,
-                                                        color = MxAmber
-                                                    )
-                                                } else {
-                                                    Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = MxAmber)
-                                                }
+                                                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = MxAmber)
+                                            }
+                                            Surface(
+                                                color = Color.Black.copy(alpha = 0.72f),
+                                                shape = RoundedCornerShape(6.dp),
+                                                modifier = Modifier
+                                                    .align(Alignment.TopStart)
+                                                    .padding(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (tr.language.equals("Tamil", true)) "TAMIL" else "ENG FALLBACK",
+                                                    color = if (tr.language.equals("Tamil", true)) MxEmerald else MxCyan,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
                                             }
                                         }
                                         Text(
@@ -591,9 +639,25 @@ fun MovieDetailScreen(
                 val isResolving = uiState.resolvingStreamId == stream.id
                 val isDownloading = uiState.downloadingStreamId == stream.id
                 val isDownloadQueued = stream.id in uiState.queuedDownloadIds
-                val isTorrentOnly = stream.directUrl.isNullOrBlank() &&
-                    stream.pendingResolveUrl.isNullOrBlank() &&
-                    !stream.infoHash.isNullOrBlank()
+                val directLow = stream.directUrl?.lowercase().orEmpty()
+                val pendingLow = stream.pendingResolveUrl?.lowercase().orEmpty()
+                val isDirectInstant = !stream.isTorrentFile && directLow.isNotBlank() &&
+                    !directLow.startsWith("magnet:") && ".torrent" !in directLow &&
+                    "attachment.php" !in directLow && "applications/core/interface/file" !in directLow
+                val isDirectHost = !stream.isTorrentFile && !isDirectInstant && pendingLow.isNotBlank() &&
+                    !pendingLow.startsWith("magnet:") && ".torrent" !in pendingLow &&
+                    "attachment.php" !in pendingLow && "applications/core/interface/file" !in pendingLow
+                val isTorrentOnly = !isDirectInstant && !isDirectHost
+                val badgeText = when {
+                    isDirectInstant -> "Direct Stream"
+                    isDirectHost -> "Direct Host"
+                    else -> "In-App Torrent"
+                }
+                val badgeColor = when {
+                    isDirectInstant -> MxEmerald
+                    isDirectHost -> MxCyan
+                    else -> MxAmber
+                }
                 Surface(
                     color = MxSurface1,
                     shape = RoundedCornerShape(14.dp),
@@ -613,7 +677,7 @@ fun MovieDetailScreen(
                         Icon(
                             Icons.Filled.HighQuality,
                             contentDescription = null,
-                            tint = if (isTorrentOnly) MxTextMuted else MxAmber
+                            tint = badgeColor
                         )
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -629,9 +693,9 @@ fun MovieDetailScreen(
                                     stream.providerName,
                                     stream.audioLabel,
                                     stream.sizeLabel,
-                                    if (isTorrentOnly) "Magnet · External App" else "Direct In-App"
+                                    badgeText
                                 ).joinToString(" · "),
-                                color = if (isTorrentOnly) MxAmber else MxTextMuted,
+                                color = badgeColor,
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -672,8 +736,8 @@ fun MovieDetailScreen(
                             ) {
                                 Icon(
                                     Icons.Filled.PlayArrow,
-                                    contentDescription = if (isTorrentOnly) "Open Magnet" else "Stream",
-                                    tint = if (isTorrentOnly) MxAmber else MxCyan
+                                    contentDescription = if (isTorrentOnly) "Stream Torrent" else "Stream",
+                                    tint = badgeColor
                                 )
                             }
                         }

@@ -59,14 +59,19 @@ object StreamExtractor {
 
     private val KNOWN_DIRECT_HOSTS = listOf(
         "drive.google.com", "drive.usercontent.google.com", "docs.google.com",
-        "pixeldrain.com", "pixeldrain.dev", "gofile.io", "buzzheavier.com",
+        "pixeldrain.com", "pixeldrain.dev", "pixeldrain.net", "gofile.io", "buzzheavier.com",
         "archive.org", "mediafire.com", "dropbox.com", "dl.dropboxusercontent.com",
-        "workers.dev", "r2.dev", "googleusercontent.com"
+        "workers.dev", "r2.dev", "googleusercontent.com", "b-cdn.net", "bunnycdn"
     )
     private val KNOWN_WRAPPER_HOSTS = listOf(
         "gdflix", "gdtot", "driveleech", "driveseed", "hubcloud", "filepress",
         "appdrive", "kolop", "sharer.pw", "filebee", "vcloud", "gdlink",
         "cyberloom", "stackmint", "inkvoyage", "messycloud", "juicybits",
+        "vik1ngfile", "vikingfile", "katfile", "rapidgator", "nitroflare",
+        "drop.download", "1fichier", "uploady", "uploadev", "hexupload",
+        "streamwish", "wishonly", "hlswish", "filelions", "vidhide", "lulustream",
+        "streamhg", "uqload", "vidoza", "streamsb", "filesdl", "usersdrive",
+        "megaup", "clicknupload", "racaty", "letsupload", "terabox", "1024terabox",
         "ouo.io", "ouo.press", "gplinks", "shrinkme", "droplink", "tnlink",
         "rocklinks", "cuty.io", "streamtape", "dood", "filemoon", "mixdrop",
         "voe.sx", "send.cm", "krakenfiles", "downloadshr", "dlshr.php",
@@ -1036,7 +1041,7 @@ object StreamExtractor {
                 if (GDRIVE_RE.matcher(abs).find()) score += 850
                 if (PIXELDRAIN_RE.matcher(abs).find()) score += 820
                 if (GOFILE_RE.matcher(abs).find()) score += 800
-                if ("workers.dev" in lower || "r2.dev" in lower || "googleusercontent.com" in lower || "download" in lower && "mediafire.com" in lower) score += 780
+                if ("workers.dev" in lower || "r2.dev" in lower || "googleusercontent.com" in lower || "b-cdn.net" in lower || ("download" in lower && "mediafire.com" in lower)) score += 780
                 if (KNOWN_DIRECT_HOSTS.any { it in lower }) score += 700
                 if (KNOWN_WRAPPER_HOSTS.any { it in lower }) score += 520
                 if ("downloadbutton" in cls || "download-btn" in cls || "download-button" in cls || "dwnlink" in cls || cls.trim() == "dl") score += 480
@@ -1046,6 +1051,7 @@ object StreamExtractor {
                     txt.contains("download now") || txt.contains("download file") || txt.contains("download server") ||
                     txt.contains("generate") || txt.contains("drivebot") || txt.contains("fsl") || txt.contains("10gbps") ||
                     txt.contains("zipdisk") || txt.contains("server 1") || txt.contains("server 2") ||
+                    txt.contains("fast server") || txt.contains("watch online") ||
                     txt.contains("click here") || txt == "download" || txt.startsWith("download ") ||
                     "/download/" in lower || "/downloads/" in lower || "/file/" in lower ||
                     (("moviesda" in baseUrl.lowercase(Locale.US) || "isaidub" in baseUrl.lowercase(Locale.US) || "kuttymovies" in baseUrl.lowercase(Locale.US)) &&

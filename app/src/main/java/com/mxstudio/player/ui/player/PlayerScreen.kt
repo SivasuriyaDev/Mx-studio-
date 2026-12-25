@@ -2,6 +2,8 @@ package com.mxstudio.player.ui.player
 
 import android.app.Activity
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.net.Uri
 import android.provider.Settings
@@ -15,7 +17,7 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,12 +25,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,9 +40,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,40 +50,35 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AspectRatio
-import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Equalizer
-import androidx.compose.material.icons.filled.FastForward
-import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Flip
-import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
-import androidx.compose.material.icons.filled.RepeatOne
-import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.ZoomIn
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -94,10 +91,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -112,18 +109,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -136,7 +130,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import coil.compose.AsyncImage
 import com.mxstudio.player.data.DemoMedia
 import com.mxstudio.player.data.SafMediaScanner
 import com.mxstudio.player.data.SubtitleParser
@@ -145,6 +138,7 @@ import com.mxstudio.player.model.DecoderMode
 import com.mxstudio.player.model.LockMode
 import com.mxstudio.player.model.MediaItem
 import com.mxstudio.player.model.MediaKind
+import com.mxstudio.player.model.MediaPlaylist
 import com.mxstudio.player.model.MovieStreamOption
 import com.mxstudio.player.model.PlayerLaunchRequest
 import com.mxstudio.player.model.RepeatMode
@@ -154,9 +148,10 @@ import com.mxstudio.player.model.VideoPictureSettings
 import com.mxstudio.player.player.EmbeddedAudioTrackInfo
 import com.mxstudio.player.player.MxPlayerController
 import com.mxstudio.player.player.PlayerPlaybackSnapshot
+import com.mxstudio.player.ui.theme.JetBrainsMonoFamily
+import com.mxstudio.player.ui.theme.ManropeFontFamily
 import com.mxstudio.player.ui.theme.MxAmber
 import com.mxstudio.player.ui.theme.MxAmberLight
-import com.mxstudio.player.ui.theme.MxBorder
 import com.mxstudio.player.ui.theme.MxCanvas
 import com.mxstudio.player.ui.theme.MxCyan
 import com.mxstudio.player.ui.theme.MxEmerald
@@ -168,14 +163,29 @@ import com.mxstudio.player.ui.theme.MxTextMuted
 import com.mxstudio.player.ui.theme.MxTextPrimary
 import com.mxstudio.player.ui.theme.MxTextSecondary
 import com.mxstudio.player.ui.theme.MxViolet
+import com.mxstudio.player.ui.theme.OutfitFontFamily
 import kotlinx.coroutines.delay
-import kotlin.math.PI
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 private enum class PlayerSheetType {
-    NONE, SUBTITLES, AUDIO_AND_SOURCES, BOOKMARKS, QUEUE, PICTURE, SLEEP_TIMER
+    NONE,
+    SUBTITLES,
+    AUDIO_AND_SOURCES,
+    BOOKMARKS,
+    QUEUE,
+    PICTURE,
+    SLEEP_TIMER,
+    ADD_TO_PLAYLIST,
+    VOLUME,
+    MORE_TOOLS
 }
+
+private val VideoHudGlassFill = Color(0xE60B0E13)
+private val VideoHudBorder = Color(0x24FFFFFF)
+private val VideoChipDarkFill = Color(0xFF1A1E25)
+private val VideoSourceBurgundyFill = Color(0xFF281117)
+private val VideoSourceBurgundyBorder = Color(0xFF6B2130)
+private val VideoAspectAmberFill = Color(0xFF2A2009)
 
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @OptIn(UnstableApi::class)
@@ -185,6 +195,9 @@ fun PlayerScreen(
     controller: MxPlayerController,
     snapshot: PlayerPlaybackSnapshot,
     queueItems: List<MediaItem>,
+    playlists: List<MediaPlaylist> = emptyList(),
+    isDspActive: Boolean = false,
+    isDolbyAtmosActive: Boolean = false,
     shuffleEnabled: Boolean,
     repeatMode: RepeatMode,
     decoderMode: DecoderMode,
@@ -207,10 +220,14 @@ fun PlayerScreen(
     onAddBookmark: (Double, String) -> Unit,
     onDeleteBookmark: (String) -> Unit,
     onImportSubtitleTrack: (SubtitleTrack) -> Unit,
+    onToggleFavorite: (String) -> Unit = {},
+    onAddToPlaylist: (String, String) -> Unit = { _, _ -> },
+    onCreatePlaylist: (String, String) -> Unit = { _, _ -> },
     onOpenAudioStudio: () -> Unit,
     onRequestPip: () -> Unit
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
     val item = request.item
     val isAudio = item.kind == MediaKind.AUDIO
 
@@ -254,7 +271,7 @@ fun PlayerScreen(
         }
     }
 
-    // Apply window brightness cleanly and restore system brightness on exit
+    // Apply window brightness cleanly and restore system brightness + orientation on exit
     LaunchedEffect(brightness) {
         val activity = context as? Activity
         val attrs = activity?.window?.attributes
@@ -272,6 +289,7 @@ fun PlayerScreen(
                 attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 activity.window.attributes = attrs
             }
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 
@@ -358,6 +376,10 @@ fun PlayerScreen(
             MusicNowPlayingStage(
                 item = item,
                 snapshot = snapshot,
+                queueCount = queueItems.size,
+                isDspActive = isDspActive,
+                isDolbyAtmosActive = isDolbyAtmosActive,
+                isMuted = isMuted || volumePercent == 0,
                 shuffleEnabled = shuffleEnabled,
                 repeatMode = repeatMode,
                 onBack = {
@@ -369,6 +391,9 @@ fun PlayerScreen(
                 onSkipNext = onSkipNext,
                 onToggleShuffle = onToggleShuffle,
                 onCycleRepeat = onCycleRepeat,
+                onToggleFavorite = { onToggleFavorite(item.id) },
+                onOpenAddToPlaylist = { activeSheet = PlayerSheetType.ADD_TO_PLAYLIST },
+                onOpenVolume = { activeSheet = PlayerSheetType.VOLUME },
                 onOpenQueue = { activeSheet = PlayerSheetType.QUEUE },
                 onOpenAudioStudio = onOpenAudioStudio,
                 onOpenSleepTimer = { activeSheet = PlayerSheetType.SLEEP_TIMER }
@@ -695,251 +720,409 @@ fun PlayerScreen(
                 }
             }
 
-            // Video Controls Overlay
+            // Video Controls Overlay (Floating Glassmorphic Top & Bottom Pill Cards)
             AnimatedVisibility(
                 visible = controlsVisible && lockMode == LockMode.NONE,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize()
             ) {
+                val activeCandidate = request.candidateStreams.getOrNull(request.activeCandidateIndex)
+                val shortAudioCode = remember(snapshot.embeddedAudioTracks, item.audioTracks, activeCandidate) {
+                    resolveShortAudioCode(
+                        embedded = snapshot.embeddedAudioTracks,
+                        logical = item.audioTracks,
+                        candidateAudio = activeCandidate?.audioLabel
+                    )
+                }
+                val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color.Black.copy(alpha = 0.72f),
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = 0.82f)
-                                )
-                            )
-                        )
                         .statusBarsPadding()
                         .navigationBarsPadding()
-                        .padding(12.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
-                    // Top Bar
-                    Row(
+                    // Top Floating Glassmorphic Pill Card
+                    Surface(
+                        color = VideoHudGlassFill,
+                        shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(1.dp, VideoHudBorder),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .align(Alignment.TopCenter),
-                        verticalAlignment = Alignment.CenterVertically
+                            .align(Alignment.TopCenter)
                     ) {
-                        IconButton(
-                            onClick = {
-                                if (backgroundPlayEnabled && snapshot.isPlaying) onMinimizeToMiniPlayer()
-                                else onCloseCompletely()
-                            },
-                            modifier = Modifier.testTag("player_back_button")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                item.title,
-                                color = Color.White,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                buildString {
-                                    append(decoderMode.label)
-                                    if (item.resolution.isNotBlank()) append(" · ${item.resolution}")
-                                    if (item.isLiveStream) append(" · LIVE")
-                                    if (sleepTimerEndMs > 0L) append(" · Sleep On")
+                            IconButton(
+                                onClick = {
+                                    if (backgroundPlayEnabled && snapshot.isPlaying) onMinimizeToMiniPlayer()
+                                    else onCloseCompletely()
                                 },
-                                color = MxCyan,
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
+                                modifier = Modifier.testTag("player_back_button")
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(VideoChipDarkFill)
+                                        .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Back",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
 
-                        // Quick Top Action Badges
-                        Surface(
-                            onClick = onCycleDecoder,
-                            shape = RoundedCornerShape(10.dp),
-                            color = MxSurface2.copy(alpha = 0.8f),
-                            modifier = Modifier.testTag("player_decoder_chip")
-                        ) {
-                            Text(
-                                decoderMode.label,
-                                color = MxAmberLight,
-                                style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
-                            )
-                        }
-                        IconButton(onClick = { activeSheet = PlayerSheetType.AUDIO_AND_SOURCES }, modifier = Modifier.testTag("player_audio_tracks_btn")) {
-                            Icon(Icons.Default.AudioFile, contentDescription = "Audio Tracks", tint = Color.White)
-                        }
-                        IconButton(onClick = { activeSheet = PlayerSheetType.SUBTITLES }, modifier = Modifier.testTag("player_subtitles_btn")) {
-                            Icon(Icons.Default.Subtitles, contentDescription = "Subtitles", tint = if (selectedSubtitleTrackIdx >= 0) MxAmber else Color.White)
-                        }
-                        IconButton(onClick = onOpenAudioStudio, modifier = Modifier.testTag("player_dsp_btn")) {
-                            Icon(Icons.Default.Equalizer, contentDescription = "Audio DSP Studio", tint = MxCyan)
-                        }
-                        IconButton(onClick = onRequestPip, modifier = Modifier.testTag("player_pip_btn")) {
-                            Icon(Icons.Default.PictureInPictureAlt, contentDescription = "Picture in Picture", tint = Color.White)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title,
+                                    color = Color.White,
+                                    fontFamily = OutfitFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val subtitleLabel = activeCandidate?.filename?.takeIf { it.isNotBlank() }
+                                    ?: item.filename.takeIf { it.isNotBlank() }
+                                    ?: item.sourceUrl?.takeIf { it.isNotBlank() }
+                                    ?: buildString {
+                                        append(decoderMode.label)
+                                        if (item.resolution.isNotBlank()) append(" · ${item.resolution}")
+                                        if (item.isLiveStream) append(" · LIVE")
+                                    }
+                                Text(
+                                    text = subtitleLabel,
+                                    color = MxAmber,
+                                    fontFamily = ManropeFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // Stream Source / Mirror Pill (or Decoder chip on local files)
+                                val sourcePillText = if (activeCandidate != null) {
+                                    buildString {
+                                        append(activeCandidate.qualityLabel)
+                                        if (activeCandidate.audioLabel.isNotBlank()) append(" · ${activeCandidate.audioLabel}")
+                                        if (!activeCandidate.sizeLabel.isNullOrBlank()) append(" · ${activeCandidate.sizeLabel}")
+                                    }
+                                } else {
+                                    buildString {
+                                        append(decoderMode.label)
+                                        if (item.resolution.isNotBlank()) append(" · ${item.resolution}")
+                                        if (item.isLiveStream) append(" · LIVE")
+                                    }
+                                }
+                                VideoHudPill(
+                                    text = sourcePillText,
+                                    icon = Icons.Default.Refresh,
+                                    iconTint = Color(0xFFFCA5A5),
+                                    backgroundColor = VideoSourceBurgundyFill,
+                                    borderColor = VideoSourceBurgundyBorder,
+                                    textColor = Color(0xFFF8FAFC),
+                                    maxTextWidth = 170.dp,
+                                    onClick = {
+                                        if (request.candidateStreams.isNotEmpty()) {
+                                            activeSheet = PlayerSheetType.AUDIO_AND_SOURCES
+                                        } else {
+                                            onCycleDecoder()
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("player_decoder_chip")
+                                )
+
+                                // Audio Track Language Code Pill
+                                VideoHudPill(
+                                    text = shortAudioCode,
+                                    icon = Icons.Default.Translate,
+                                    iconTint = Color.White,
+                                    backgroundColor = VideoChipDarkFill,
+                                    borderColor = VideoHudBorder,
+                                    textColor = Color.White,
+                                    onClick = { activeSheet = PlayerSheetType.AUDIO_AND_SOURCES }
+                                )
+
+                                // DSP & EQ Pill
+                                VideoHudPill(
+                                    text = "DSP & EQ",
+                                    icon = Icons.Default.Tune,
+                                    iconTint = if (isDspActive) MxCyan else Color.White,
+                                    backgroundColor = VideoChipDarkFill,
+                                    borderColor = if (isDspActive) MxCyan.copy(alpha = 0.5f) else VideoHudBorder,
+                                    textColor = Color.White,
+                                    onClick = onOpenAudioStudio,
+                                    modifier = Modifier.testTag("player_dsp_btn")
+                                )
+
+                                // Orientation / Fullscreen Toggle Button
+                                IconButton(
+                                    onClick = {
+                                        val act = context as? Activity
+                                        if (act != null) {
+                                            act.requestedOrientation = if (isLandscape) {
+                                                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                            } else {
+                                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("player_rotate_btn")
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(VideoChipDarkFill)
+                                            .border(1.dp, VideoHudBorder, RoundedCornerShape(12.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isLandscape) Icons.Default.CloseFullscreen else Icons.Default.OpenInFull,
+                                            contentDescription = if (isLandscape) "Exit landscape fullscreen" else "Switch to landscape",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    // Center Transport Row
-                    Row(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalArrangement = Arrangement.spacedBy(24.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = { controller.seekBySec(-seekStepSec) },
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.45f))
-                                .testTag("player_rewind_btn")
-                        ) {
-                            Icon(Icons.Default.Replay10, contentDescription = "Rewind", tint = Color.White, modifier = Modifier.size(30.dp))
-                        }
-
-                        IconButton(
-                            onClick = { controller.togglePlayPause() },
-                            modifier = Modifier
-                                .size(68.dp)
-                                .clip(CircleShape)
-                                .background(MxAmber)
-                                .testTag("player_play_pause_btn")
-                        ) {
-                            Icon(
-                                if (snapshot.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (snapshot.isPlaying) "Pause" else "Play",
-                                tint = MxSlateDark,
-                                modifier = Modifier.size(36.dp)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = { controller.seekBySec(seekStepSec) },
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.45f))
-                                .testTag("player_forward_btn")
-                        ) {
-                            Icon(Icons.Default.Forward10, contentDescription = "Forward", tint = Color.White, modifier = Modifier.size(30.dp))
-                        }
-                    }
-
-                    // Bottom Scrubber & Tool Dock
-                    Column(
+                    // Bottom Floating Glassmorphic Pill Card
+                    Surface(
+                        color = VideoHudGlassFill,
+                        shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(1.dp, VideoHudBorder),
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.BottomCenter)
                     ) {
-                        if (!item.isLiveStream) {
-                            val totalMs = snapshot.durationMs.takeIf { it > 0L } ?: (item.durationSec * 1000L).coerceAtLeast(1000L)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            if (!item.isLiveStream) {
+                                val totalMs = snapshot.durationMs.takeIf { it > 0L }
+                                    ?: (item.durationSec * 1000L).coerceAtLeast(1000L)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = SubtitleParser.formatDuration((snapshot.positionMs / 1000L).toInt()),
+                                        color = Color.White,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 12.sp
+                                    )
+                                    SleekMediaSeekBar(
+                                        positionMs = snapshot.positionMs,
+                                        durationMs = totalMs,
+                                        onSeekToMs = { controller.seekToMs(it) },
+                                        activeTrackColor = MxAmber,
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.22f),
+                                        thumbColor = MxAmber,
+                                        thumbBorderColor = Color.White,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(horizontal = 10.dp)
+                                            .testTag("player_seek_slider")
+                                    )
+                                    Text(
+                                        text = SubtitleParser.formatDuration((totalMs / 1000L).toInt()),
+                                        color = Color(0xFFCBD5E1),
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    SubtitleParser.formatDuration((snapshot.positionMs / 1000L).toInt()),
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                                Slider(
-                                    value = snapshot.positionMs.coerceIn(0L, totalMs).toFloat(),
-                                    onValueChange = { controller.seekToMs(it.toLong()) },
-                                    valueRange = 0f..totalMs.toFloat(),
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = MxAmber,
-                                        activeTrackColor = MxAmber,
-                                        inactiveTrackColor = Color.White.copy(alpha = 0.25f)
-                                    ),
+                                // Left Transport Controls
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    IconButton(onClick = onToggleShuffle) {
+                                        Icon(
+                                            imageVector = Icons.Default.Shuffle,
+                                            contentDescription = "Shuffle",
+                                            tint = if (shuffleEnabled) MxAmber else Color(0xFFCBD5E1),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    IconButton(onClick = onSkipPrev) {
+                                        Icon(
+                                            imageVector = Icons.Default.SkipPrevious,
+                                            contentDescription = "Previous",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { controller.togglePlayPause() },
+                                        modifier = Modifier.testTag("player_play_pause_btn")
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(CircleShape)
+                                                .background(MxAmber),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = if (snapshot.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                                contentDescription = if (snapshot.isPlaying) "Pause" else "Play",
+                                                tint = MxSlateDark,
+                                                modifier = Modifier.size(23.dp)
+                                            )
+                                        }
+                                    }
+                                    IconButton(onClick = onSkipNext) {
+                                        Icon(
+                                            imageVector = Icons.Default.SkipNext,
+                                            contentDescription = "Next",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+
+                                Spacer(Modifier.width(4.dp))
+
+                                // Right Scrollable Tool Chips
+                                Row(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .padding(horizontal = 8.dp)
-                                        .testTag("player_seek_slider")
-                                )
-                                Text(
-                                    SubtitleParser.formatDuration((totalMs / 1000L).toInt()),
-                                    color = MxTextSecondary,
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            }
-                        }
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    VideoHudPill(
+                                        text = "Audio · $shortAudioCode",
+                                        icon = Icons.Default.Translate,
+                                        iconTint = Color.White,
+                                        backgroundColor = VideoChipDarkFill,
+                                        borderColor = VideoHudBorder,
+                                        textColor = Color.White,
+                                        onClick = { activeSheet = PlayerSheetType.AUDIO_AND_SOURCES },
+                                        modifier = Modifier.testTag("player_audio_tracks_btn")
+                                    )
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(onClick = { lockMode = LockMode.STANDARD }, modifier = Modifier.testTag("player_lock_btn")) {
-                                Icon(Icons.Default.LockOpen, contentDescription = "Lock Controls", tint = Color.White)
-                            }
-                            IconButton(onClick = {
-                                val order = AspectMode.entries
-                                aspectMode = order[(order.indexOf(aspectMode) + 1) % order.size]
-                                gestureHudText = "Aspect: ${aspectMode.label}"
-                            }, modifier = Modifier.testTag("player_aspect_btn")) {
-                                Icon(Icons.Default.AspectRatio, contentDescription = "Cycle Aspect Ratio", tint = Color.White)
-                            }
-                            IconButton(onClick = {
-                                val nextZoom = when {
-                                    zoomLevel < 1.2f -> 1.25f
-                                    zoomLevel < 1.45f -> 1.5f
-                                    zoomLevel < 1.95f -> 2.0f
-                                    else -> 1.0f
+                                    VideoHudPill(
+                                        text = aspectMode.label,
+                                        icon = Icons.Default.ZoomIn,
+                                        iconTint = MxAmber,
+                                        backgroundColor = VideoAspectAmberFill,
+                                        borderColor = MxAmber.copy(alpha = 0.65f),
+                                        textColor = MxAmberLight,
+                                        onClick = {
+                                            val order = AspectMode.entries
+                                            aspectMode = order[(order.indexOf(aspectMode) + 1) % order.size]
+                                            gestureHudText = "Aspect: ${aspectMode.label}"
+                                        },
+                                        modifier = Modifier.testTag("player_aspect_btn")
+                                    )
+
+                                    VideoHudPill(
+                                        text = if (selectedSubtitleTrackIdx >= 0) "CC On" else "CC Off",
+                                        icon = Icons.Default.ClosedCaption,
+                                        iconTint = if (selectedSubtitleTrackIdx >= 0) MxAmber else Color.White,
+                                        backgroundColor = VideoChipDarkFill,
+                                        borderColor = if (selectedSubtitleTrackIdx >= 0) MxAmber.copy(alpha = 0.55f) else VideoHudBorder,
+                                        textColor = Color.White,
+                                        onClick = { activeSheet = PlayerSheetType.SUBTITLES },
+                                        modifier = Modifier.testTag("player_subtitles_btn")
+                                    )
+
+                                    VideoHudPill(
+                                        text = "${if (isMuted) 0 else volumePercent}%",
+                                        icon = if (isMuted || volumePercent == 0) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                        iconTint = if (isMuted || volumePercent == 0) MxRose else Color.White,
+                                        backgroundColor = VideoChipDarkFill,
+                                        borderColor = VideoHudBorder,
+                                        textColor = Color.White,
+                                        onClick = { activeSheet = PlayerSheetType.VOLUME },
+                                        modifier = Modifier.testTag("player_volume_btn")
+                                    )
+
+                                    VideoHudPill(
+                                        text = formatSpeedLabel(snapshot.playbackSpeed),
+                                        icon = null,
+                                        iconTint = Color.White,
+                                        backgroundColor = VideoChipDarkFill,
+                                        borderColor = if (snapshot.playbackSpeed != 1.0f) MxAmber.copy(alpha = 0.55f) else VideoHudBorder,
+                                        textColor = if (snapshot.playbackSpeed != 1.0f) MxAmberLight else Color.White,
+                                        onClick = {
+                                            val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                                            val idx = speeds.indexOfFirst { kotlin.math.abs(it - snapshot.playbackSpeed) < 0.05f }
+                                            val next = speeds[(idx + 1) % speeds.size]
+                                            controller.setSpeed(next)
+                                            gestureHudText = "Speed ${formatSpeedLabel(next)}"
+                                        },
+                                        modifier = Modifier.testTag("player_speed_btn")
+                                    )
+
+                                    IconButton(
+                                        onClick = {
+                                            aspectMode = if (aspectMode == AspectMode.CROP) AspectMode.FIT else AspectMode.CROP
+                                            gestureHudText = "Screen: ${aspectMode.label}"
+                                        },
+                                        modifier = Modifier.testTag("player_zoom_btn")
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(VideoChipDarkFill)
+                                                .border(1.dp, VideoHudBorder, RoundedCornerShape(10.dp)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.OpenInFull,
+                                                contentDescription = "Toggle Fill Screen",
+                                                tint = if (aspectMode == AspectMode.CROP) MxAmber else Color.White,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+
+                                    VideoHudPill(
+                                        text = "More",
+                                        icon = Icons.Default.MoreHoriz,
+                                        iconTint = Color.White,
+                                        backgroundColor = VideoChipDarkFill,
+                                        borderColor = VideoHudBorder,
+                                        textColor = Color.White,
+                                        onClick = { activeSheet = PlayerSheetType.MORE_TOOLS },
+                                        modifier = Modifier.testTag("player_more_btn")
+                                    )
                                 }
-                                zoomLevel = nextZoom
-                                gestureHudText = "Zoom ${nextZoom}x"
-                            }, modifier = Modifier.testTag("player_zoom_btn")) {
-                                Icon(Icons.Default.ZoomIn, contentDescription = "Cycle Zoom", tint = if (zoomLevel > 1.01f) MxAmber else Color.White)
-                            }
-                            IconButton(onClick = {
-                                isMirrored = !isMirrored
-                                gestureHudText = if (isMirrored) "Mirror Flip ON" else "Mirror Flip OFF"
-                            }, modifier = Modifier.testTag("player_mirror_btn")) {
-                                Icon(Icons.Default.Flip, contentDescription = "Mirror Flip", tint = if (isMirrored) MxAmber else Color.White)
-                            }
-                            IconButton(onClick = {
-                                val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-                                val idx = speeds.indexOfFirst { kotlin.math.abs(it - snapshot.playbackSpeed) < 0.05f }
-                                val next = speeds[(idx + 1) % speeds.size]
-                                controller.setSpeed(next)
-                                gestureHudText = "Speed ${next}x"
-                            }, modifier = Modifier.testTag("player_speed_btn")) {
-                                Icon(Icons.Default.Speed, contentDescription = "Playback Speed", tint = if (snapshot.playbackSpeed != 1.0f) MxAmber else Color.White)
-                            }
-                            IconButton(onClick = {
-                                val curSec = snapshot.positionMs / 1000.0
-                                when {
-                                    abPointA == null -> { abPointA = curSec; gestureHudText = "A-B Loop: Point A Set" }
-                                    abPointB == null -> { abPointB = curSec; gestureHudText = "A-B Loop Active" }
-                                    else -> { abPointA = null; abPointB = null; gestureHudText = "A-B Loop Cleared" }
-                                }
-                            }, modifier = Modifier.testTag("player_ab_loop_btn")) {
-                                Icon(Icons.Default.Repeat, contentDescription = "A-B Repeat", tint = if (abPointA != null) MxCyan else Color.White)
-                            }
-                            IconButton(onClick = { activeSheet = PlayerSheetType.BOOKMARKS }, modifier = Modifier.testTag("player_bookmarks_btn")) {
-                                Icon(Icons.Default.Bookmark, contentDescription = "Scene Bookmarks", tint = if (item.bookmarks.isNotEmpty()) MxAmber else Color.White)
-                            }
-                            IconButton(onClick = { activeSheet = PlayerSheetType.PICTURE }, modifier = Modifier.testTag("player_picture_btn")) {
-                                Icon(Icons.Default.Palette, contentDescription = "Color Grading", tint = if (pictureSettings.profile != VideoColorProfile.STANDARD) MxCyan else Color.White)
-                            }
-                            IconButton(onClick = { activeSheet = PlayerSheetType.QUEUE }, modifier = Modifier.testTag("player_queue_btn")) {
-                                Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Up Next Queue", tint = Color.White)
-                            }
-                            IconButton(onClick = { activeSheet = PlayerSheetType.SLEEP_TIMER }, modifier = Modifier.testTag("player_sleep_btn")) {
-                                Icon(Icons.Default.Bedtime, contentDescription = "Sleep Timer", tint = if (sleepTimerEndMs > 0L) MxViolet else Color.White)
-                            }
-                            IconButton(
-                                onClick = {
-                                    onToggleBackgroundPlay(!backgroundPlayEnabled)
-                                    gestureHudText = if (!backgroundPlayEnabled) "Background Audio ON" else "Background Audio OFF"
-                                },
-                                modifier = Modifier.testTag("player_bg_play_btn")
-                            ) {
-                                Icon(Icons.Default.Headphones, contentDescription = "Background Play", tint = if (backgroundPlayEnabled) MxEmerald else Color.White)
                             }
                         }
                     }
@@ -1013,6 +1196,80 @@ fun PlayerScreen(
                     }
                 )
 
+                PlayerSheetType.ADD_TO_PLAYLIST -> AddToPlaylistSheet(
+                    playlists = playlists,
+                    itemId = item.id,
+                    onAddToPlaylist = { plId ->
+                        onAddToPlaylist(plId, item.id)
+                        activeSheet = PlayerSheetType.NONE
+                    },
+                    onCreatePlaylist = { name ->
+                        onCreatePlaylist(name, item.id)
+                        activeSheet = PlayerSheetType.NONE
+                    }
+                )
+
+                PlayerSheetType.VOLUME -> VolumeControlSheet(
+                    volumePercent = volumePercent,
+                    isMuted = isMuted,
+                    allowBoost = decoderMode != DecoderMode.HW,
+                    onChangeVolume = { next ->
+                        volumePercent = next
+                        isMuted = next == 0
+                    },
+                    onToggleMute = { isMuted = !isMuted }
+                )
+
+                PlayerSheetType.MORE_TOOLS -> MoreToolsSheet(
+                    decoderMode = decoderMode,
+                    zoomLevel = zoomLevel,
+                    isMirrored = isMirrored,
+                    abActive = abPointA != null,
+                    hasBookmarks = item.bookmarks.isNotEmpty(),
+                    pictureModified = pictureSettings.profile != VideoColorProfile.STANDARD,
+                    sleepActive = sleepTimerEndMs > 0L,
+                    backgroundPlayEnabled = backgroundPlayEnabled,
+                    onLock = {
+                        lockMode = LockMode.STANDARD
+                        activeSheet = PlayerSheetType.NONE
+                    },
+                    onPip = {
+                        activeSheet = PlayerSheetType.NONE
+                        onRequestPip()
+                    },
+                    onCycleZoom = {
+                        val nextZoom = when {
+                            zoomLevel < 1.2f -> 1.25f
+                            zoomLevel < 1.45f -> 1.5f
+                            zoomLevel < 1.95f -> 2.0f
+                            else -> 1.0f
+                        }
+                        zoomLevel = nextZoom
+                        gestureHudText = "Zoom ${nextZoom}x"
+                    },
+                    onToggleMirror = {
+                        isMirrored = !isMirrored
+                        gestureHudText = if (isMirrored) "Mirror Flip ON" else "Mirror Flip OFF"
+                    },
+                    onToggleAbLoop = {
+                        val curSec = snapshot.positionMs / 1000.0
+                        when {
+                            abPointA == null -> { abPointA = curSec; gestureHudText = "A-B Loop: Point A Set" }
+                            abPointB == null -> { abPointB = curSec; gestureHudText = "A-B Loop Active" }
+                            else -> { abPointA = null; abPointB = null; gestureHudText = "A-B Loop Cleared" }
+                        }
+                    },
+                    onCycleDecoder = onCycleDecoder,
+                    onOpenPicture = { activeSheet = PlayerSheetType.PICTURE },
+                    onOpenBookmarks = { activeSheet = PlayerSheetType.BOOKMARKS },
+                    onOpenQueue = { activeSheet = PlayerSheetType.QUEUE },
+                    onOpenSleepTimer = { activeSheet = PlayerSheetType.SLEEP_TIMER },
+                    onToggleBackgroundPlay = {
+                        onToggleBackgroundPlay(!backgroundPlayEnabled)
+                        gestureHudText = if (!backgroundPlayEnabled) "Background Audio ON" else "Background Audio OFF"
+                    }
+                )
+
                 PlayerSheetType.NONE -> Unit
             }
             Spacer(Modifier.height(24.dp))
@@ -1021,176 +1278,274 @@ fun PlayerScreen(
 }
 
 @Composable
-private fun MusicNowPlayingStage(
-    item: MediaItem,
-    snapshot: PlayerPlaybackSnapshot,
-    shuffleEnabled: Boolean,
-    repeatMode: RepeatMode,
-    onBack: () -> Unit,
-    onTogglePlayPause: () -> Unit,
-    onSeekToMs: (Long) -> Unit,
-    onSkipPrev: () -> Unit,
-    onSkipNext: () -> Unit,
-    onToggleShuffle: () -> Unit,
-    onCycleRepeat: () -> Unit,
+private fun VideoHudPill(
+    text: String,
+    icon: ImageVector?,
+    iconTint: Color,
+    backgroundColor: Color,
+    borderColor: Color,
+    textColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    maxTextWidth: androidx.compose.ui.unit.Dp = 200.dp
+) {
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(bounded = false),
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(backgroundColor)
+                .border(1.dp, borderColor, RoundedCornerShape(50))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            Text(
+                text = text,
+                color = textColor,
+                fontFamily = ManropeFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = maxTextWidth)
+            )
+        }
+    }
+}
+
+@Composable
+private fun MoreToolsSheet(
+    decoderMode: DecoderMode,
+    zoomLevel: Float,
+    isMirrored: Boolean,
+    abActive: Boolean,
+    hasBookmarks: Boolean,
+    pictureModified: Boolean,
+    sleepActive: Boolean,
+    backgroundPlayEnabled: Boolean,
+    onLock: () -> Unit,
+    onPip: () -> Unit,
+    onCycleZoom: () -> Unit,
+    onToggleMirror: () -> Unit,
+    onToggleAbLoop: () -> Unit,
+    onCycleDecoder: () -> Unit,
+    onOpenPicture: () -> Unit,
+    onOpenBookmarks: () -> Unit,
     onOpenQueue: () -> Unit,
-    onOpenAudioStudio: () -> Unit,
-    onOpenSleepTimer: () -> Unit
+    onOpenSleepTimer: () -> Unit,
+    onToggleBackgroundPlay: () -> Unit
 ) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFF14101C), MxCanvas, Color(0xFF0A0D14))
-                )
-            )
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .padding(horizontal = 20.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack, modifier = Modifier.testTag("music_stage_back_btn")) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Minimize", tint = MxTextPrimary)
-            }
-            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("NOW PLAYING", style = MaterialTheme.typography.labelSmall, color = MxAmber)
-                Text(item.folder, style = MaterialTheme.typography.labelMedium, color = MxTextSecondary, maxLines = 1)
-            }
-            IconButton(onClick = onOpenAudioStudio, modifier = Modifier.testTag("music_stage_dsp_btn")) {
-                Icon(Icons.Default.Equalizer, contentDescription = "DSP Studio", tint = MxCyan)
-            }
+        Text("Player Controls & Tools", style = MaterialTheme.typography.titleMedium, color = MxTextPrimary)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            MoreToolTile("Lock Screen", Icons.Default.Lock, false, onLock, Modifier.weight(1f).testTag("player_lock_btn"))
+            MoreToolTile("PiP Window", Icons.Default.PictureInPictureAlt, false, onPip, Modifier.weight(1f).testTag("player_pip_btn"))
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            MoreToolTile("Zoom (${zoomLevel}x)", Icons.Default.ZoomIn, zoomLevel > 1.01f, onCycleZoom, Modifier.weight(1f))
+            MoreToolTile("Mirror Flip", Icons.Default.Flip, isMirrored, onToggleMirror, Modifier.weight(1f).testTag("player_mirror_btn"))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            MoreToolTile("A-B Loop", Icons.Default.Repeat, abActive, onToggleAbLoop, Modifier.weight(1f).testTag("player_ab_loop_btn"))
+            MoreToolTile("Decoder: ${decoderMode.label}", Icons.Default.Speed, true, onCycleDecoder, Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            MoreToolTile("Color & Picture", Icons.Default.Palette, pictureModified, onOpenPicture, Modifier.weight(1f).testTag("player_picture_btn"))
+            MoreToolTile("Bookmarks", Icons.Default.Bookmark, hasBookmarks, onOpenBookmarks, Modifier.weight(1f).testTag("player_bookmarks_btn"))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            MoreToolTile("Up Next Queue", Icons.AutoMirrored.Filled.QueueMusic, false, onOpenQueue, Modifier.weight(1f).testTag("player_queue_btn"))
+            MoreToolTile("Sleep Timer", Icons.Default.Bedtime, sleepActive, onOpenSleepTimer, Modifier.weight(1f).testTag("player_sleep_btn"))
+        }
+        MoreToolTile(
+            label = if (backgroundPlayEnabled) "Background Audio: ON" else "Background Audio: OFF",
+            icon = Icons.Default.Headphones,
+            active = backgroundPlayEnabled,
+            onClick = onToggleBackgroundPlay,
+            modifier = Modifier.fillMaxWidth().testTag("player_bg_play_btn")
+        )
+    }
+}
 
-        Spacer(Modifier.weight(0.6f))
-
-        // Studio Vinyl / Artwork Card
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(0.76f)
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(28.dp))
-                .background(MxSurface1)
-                .border(1.dp, MxBorder, RoundedCornerShape(28.dp)),
-            contentAlignment = Alignment.Center
+@Composable
+private fun MoreToolTile(
+    label: String,
+    icon: ImageVector,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        color = if (active) MxAmber.copy(alpha = 0.16f) else MxSurface2,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, if (active) MxAmber.copy(alpha = 0.55f) else VideoHudBorder),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            val resId = DemoMedia.drawableForName(item.drawableResName)
-            if (resId != null) {
-                Image(
-                    painter = painterResource(resId),
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+            Icon(icon, contentDescription = null, tint = if (active) MxAmber else MxTextPrimary, modifier = Modifier.size(18.dp))
+            Text(
+                text = label,
+                color = if (active) MxAmberLight else MxTextPrimary,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun VolumeControlSheet(
+    volumePercent: Int,
+    isMuted: Boolean,
+    allowBoost: Boolean,
+    onChangeVolume: (Int) -> Unit,
+    onToggleMute: () -> Unit
+) {
+    val maxVol = if (allowBoost) 200f else 100f
+    Column(modifier = Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Audio Volume (${if (isMuted) 0 else volumePercent}%)", style = MaterialTheme.typography.titleMedium, color = MxTextPrimary)
+            OutlinedButton(onClick = onToggleMute) {
+                Icon(
+                    imageVector = if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
                 )
-            } else if (!item.thumbnailUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = item.thumbnailUrl,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Icon(Icons.Default.MusicNote, contentDescription = null, tint = MxAmber, modifier = Modifier.size(72.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (isMuted) "Unmute" else "Mute")
             }
         }
-
-        Spacer(Modifier.height(24.dp))
-
-        Text(
-            item.title,
-            style = MaterialTheme.typography.headlineSmall,
-            color = MxTextPrimary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            listOfNotNull(item.artist, item.album, item.codec.takeIf { it.isNotBlank() }).joinToString(" · "),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MxTextSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-
-        Spacer(Modifier.height(20.dp))
-
-        val totalMs = snapshot.durationMs.takeIf { it > 0L } ?: (item.durationSec * 1000L).coerceAtLeast(1000L)
         Slider(
-            value = snapshot.positionMs.coerceIn(0L, totalMs).toFloat(),
-            onValueChange = { onSeekToMs(it.toLong()) },
-            valueRange = 0f..totalMs.toFloat(),
-            colors = SliderDefaults.colors(thumbColor = MxAmber, activeTrackColor = MxAmber),
-            modifier = Modifier.fillMaxWidth().testTag("music_stage_slider")
+            value = (if (isMuted) 0f else volumePercent.toFloat()).coerceIn(0f, maxVol),
+            onValueChange = { onChangeVolume(it.roundToInt()) },
+            valueRange = 0f..maxVol
         )
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(SubtitleParser.formatDuration((snapshot.positionMs / 1000L).toInt()), style = MaterialTheme.typography.labelMedium, color = MxTextSecondary)
-            Text(SubtitleParser.formatDuration((totalMs / 1000L).toInt()), style = MaterialTheme.typography.labelMedium, color = MxTextSecondary)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(25, 50, 100).forEach { level ->
+                OutlinedButton(onClick = { onChangeVolume(level) }) {
+                    Text("$level%")
+                }
+            }
+            if (allowBoost) {
+                OutlinedButton(onClick = { onChangeVolume(150) }) {
+                    Text("150% Boost")
+                }
+            }
         }
+    }
+}
 
-        Spacer(Modifier.height(16.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onToggleShuffle, modifier = Modifier.testTag("music_stage_shuffle")) {
-                Icon(Icons.Default.Shuffle, contentDescription = "Shuffle", tint = if (shuffleEnabled) MxAmber else MxTextSecondary)
-            }
-            IconButton(onClick = onSkipPrev, modifier = Modifier.size(52.dp).testTag("music_stage_prev")) {
-                Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = MxTextPrimary, modifier = Modifier.size(34.dp))
-            }
-            IconButton(
-                onClick = onTogglePlayPause,
-                modifier = Modifier
-                    .size(72.dp)
-                    .clip(CircleShape)
-                    .background(MxAmber)
-                    .testTag("music_stage_play_pause")
+@Composable
+private fun AddToPlaylistSheet(
+    playlists: List<MediaPlaylist>,
+    itemId: String,
+    onAddToPlaylist: (String) -> Unit,
+    onCreatePlaylist: (String) -> Unit
+) {
+    var newName by remember { mutableStateOf("") }
+    Column(modifier = Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Add to Playlist", style = MaterialTheme.typography.titleMedium, color = MxTextPrimary)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = newName,
+                onValueChange = { newName = it },
+                placeholder = { Text("Create new playlist") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            Button(
+                onClick = {
+                    val clean = newName.trim()
+                    if (clean.isNotEmpty()) {
+                        onCreatePlaylist(clean)
+                        newName = ""
+                    }
+                }
             ) {
-                Icon(
-                    if (snapshot.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = if (snapshot.isPlaying) "Pause" else "Play",
-                    tint = MxSlateDark,
-                    modifier = Modifier.size(38.dp)
-                )
-            }
-            IconButton(onClick = onSkipNext, modifier = Modifier.size(52.dp).testTag("music_stage_next")) {
-                Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = MxTextPrimary, modifier = Modifier.size(34.dp))
-            }
-            IconButton(onClick = onCycleRepeat, modifier = Modifier.testTag("music_stage_repeat")) {
-                Icon(
-                    if (repeatMode == RepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                    contentDescription = "Repeat",
-                    tint = if (repeatMode != RepeatMode.OFF) MxAmber else MxTextSecondary
-                )
+                Text("Create")
             }
         }
-
-        Spacer(Modifier.weight(0.5f))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
-            TextButton(onClick = onOpenAudioStudio, modifier = Modifier.testTag("music_stage_eq_pill")) {
-                Icon(Icons.Default.Tune, contentDescription = null, tint = MxCyan, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("DSP Studio", color = MxCyan)
-            }
-            TextButton(onClick = onOpenQueue, modifier = Modifier.testTag("music_stage_queue_pill")) {
-                Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = MxTextPrimary, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Up Next", color = MxTextPrimary)
-            }
-            TextButton(onClick = onOpenSleepTimer, modifier = Modifier.testTag("music_stage_sleep_pill")) {
-                Icon(Icons.Default.Bedtime, contentDescription = null, tint = MxViolet, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Sleep", color = MxViolet)
+        if (playlists.isEmpty()) {
+            Text("No playlists yet. Enter a name above to create one.", color = MxTextMuted, style = MaterialTheme.typography.bodySmall)
+        } else {
+            playlists.forEach { pl ->
+                val alreadyIn = itemId in pl.itemIds
+                Surface(
+                    onClick = { onAddToPlaylist(pl.id) },
+                    color = if (alreadyIn) MxEmerald.copy(alpha = 0.16f) else MxSurface2,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(modifier = Modifier.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(pl.name, color = MxTextPrimary, style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = if (alreadyIn) "Added · ${pl.itemIds.size}" else "${pl.itemIds.size} tracks",
+                            color = if (alreadyIn) MxEmerald else MxTextSecondary,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
             }
         }
+    }
+}
+
+private fun resolveShortAudioCode(
+    embedded: List<EmbeddedAudioTrackInfo>,
+    logical: List<String>,
+    candidateAudio: String?
+): String {
+    val active = embedded.firstOrNull { it.selected }?.label
+        ?: logical.firstOrNull()
+        ?: candidateAudio
+        ?: "Tamil"
+    val lower = active.lowercase()
+    return when {
+        "tamil" in lower || lower.startsWith("ta") -> "TA"
+        "telugu" in lower || lower.startsWith("te") -> "TE"
+        "malayalam" in lower || lower.startsWith("ml") -> "ML"
+        "kannada" in lower || lower.startsWith("kn") -> "KN"
+        "hindi" in lower || lower.startsWith("hi") -> "HI"
+        "english" in lower || lower.startsWith("en") -> "EN"
+        "japanese" in lower || lower.startsWith("ja") -> "JA"
+        else -> active.trim().take(2).uppercase().ifBlank { "AU" }
+    }
+}
+
+private fun formatSpeedLabel(speed: Float): String {
+    val rounded = ((speed * 100f).roundToInt()) / 100f
+    return if (rounded == rounded.toInt().toFloat()) {
+        "${rounded.toInt()}x"
+    } else {
+        "${rounded.toString().trimEnd('0').trimEnd('.')}x"
     }
 }
 

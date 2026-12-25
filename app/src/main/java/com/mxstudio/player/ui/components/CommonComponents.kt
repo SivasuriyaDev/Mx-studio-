@@ -3,6 +3,7 @@ package com.mxstudio.player.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,12 +13,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Lock
@@ -27,6 +32,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Lock
@@ -37,6 +43,7 @@ import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -69,6 +76,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.mxstudio.player.R
 import com.mxstudio.player.data.SubtitleParser
@@ -77,11 +85,14 @@ import com.mxstudio.player.model.MediaItem
 import com.mxstudio.player.model.MediaKind
 import com.mxstudio.player.model.TranslationStrings
 import com.mxstudio.player.ui.theme.MxAmber
+import com.mxstudio.player.ui.theme.MxAmberLight
 import com.mxstudio.player.ui.theme.MxBorder
+import com.mxstudio.player.ui.theme.MxBorderStrong
 import com.mxstudio.player.ui.theme.MxCanvas
 import com.mxstudio.player.ui.theme.MxCyan
 import com.mxstudio.player.ui.theme.MxSurface1
 import com.mxstudio.player.ui.theme.MxSurface2
+import com.mxstudio.player.ui.theme.MxSurfaceGlass
 import com.mxstudio.player.ui.theme.MxTextMuted
 import com.mxstudio.player.ui.theme.MxTextPrimary
 import com.mxstudio.player.ui.theme.MxTextSecondary
@@ -146,58 +157,267 @@ private data class NavTabMeta(
     val label: String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
-    val tag: String
+    val tag: String,
+    val colorBright: Color,
+    val colorMid: Color,
+    val colorDeep: Color
 )
 
 private fun buildNavMeta(strings: TranslationStrings): List<NavTabMeta> = listOf(
-    NavTabMeta(ActiveTab.FOLDERS, strings.navFolders, Icons.Filled.Folder, Icons.Outlined.Folder, "nav_folders"),
-    NavTabMeta(ActiveTab.MUSIC, strings.navMusic, Icons.Filled.MusicNote, Icons.Outlined.MusicNote, "nav_music"),
-    NavTabMeta(ActiveTab.LIVE_TV, strings.navLiveTv, Icons.Filled.Tv, Icons.Outlined.Tv, "nav_live_tv"),
-    NavTabMeta(ActiveTab.MOVIES, strings.navMovies, Icons.Filled.Movie, Icons.Outlined.Movie, "nav_movies"),
-    NavTabMeta(ActiveTab.VAULT, strings.navVault, Icons.Filled.Lock, Icons.Outlined.Lock, "nav_vault"),
-    NavTabMeta(ActiveTab.SETTINGS, strings.navSettings, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
+    NavTabMeta(
+        tab = ActiveTab.FOLDERS,
+        label = strings.navFolders,
+        selectedIcon = Icons.Filled.Folder,
+        unselectedIcon = Icons.Outlined.Folder,
+        tag = "nav_folders",
+        colorBright = Color(0xFFFFE082),
+        colorMid = Color(0xFFF59E0B),
+        colorDeep = Color(0xFF92400E)
+    ),
+    NavTabMeta(
+        tab = ActiveTab.MUSIC,
+        label = strings.navMusic,
+        selectedIcon = Icons.Filled.MusicNote,
+        unselectedIcon = Icons.Outlined.MusicNote,
+        tag = "nav_music",
+        colorBright = Color(0xFF6EE7B7),
+        colorMid = Color(0xFF10B981),
+        colorDeep = Color(0xFF065F46)
+    ),
+    NavTabMeta(
+        tab = ActiveTab.LIVE_TV,
+        label = strings.navLiveTv,
+        selectedIcon = Icons.Filled.Tv,
+        unselectedIcon = Icons.Outlined.Tv,
+        tag = "nav_live_tv",
+        colorBright = Color(0xFF67E8F9),
+        colorMid = Color(0xFF06B6D4),
+        colorDeep = Color(0xFF155E75)
+    ),
+    NavTabMeta(
+        tab = ActiveTab.MOVIES,
+        label = strings.navMovies,
+        selectedIcon = Icons.Filled.Movie,
+        unselectedIcon = Icons.Outlined.Movie,
+        tag = "nav_movies",
+        colorBright = Color(0xFFFDA4AF),
+        colorMid = Color(0xFFF43F5E),
+        colorDeep = Color(0xFF9F1239)
+    ),
+    NavTabMeta(
+        tab = ActiveTab.VAULT,
+        label = strings.navVault,
+        selectedIcon = Icons.Filled.Lock,
+        unselectedIcon = Icons.Outlined.Lock,
+        tag = "nav_vault",
+        colorBright = Color(0xFFC4B5FD),
+        colorMid = Color(0xFF8B5CF6),
+        colorDeep = Color(0xFF4C1D95)
+    ),
+    NavTabMeta(
+        tab = ActiveTab.SETTINGS,
+        label = strings.navSettings,
+        selectedIcon = Icons.Filled.Settings,
+        unselectedIcon = Icons.Outlined.Settings,
+        tag = "nav_settings",
+        colorBright = Color(0xFF93C5FD),
+        colorMid = Color(0xFF3B82F6),
+        colorDeep = Color(0xFF1E3A8A)
+    )
 )
+
+@Composable
+private fun Nav3dIconBadge(
+    nav: NavTabMeta,
+    selected: Boolean,
+    compact: Boolean = false
+) {
+    val outerSize = if (compact) 26.dp else 38.dp
+    val faceW = if (compact) 22.dp else 32.dp
+    val faceH = if (compact) 21.dp else 30.dp
+    val iconSize = if (compact) 14.dp else 18.dp
+    val corner = if (compact) 7.dp else 11.dp
+    val shape = RoundedCornerShape(corner)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.size(outerSize)
+    ) {
+        if (selected && !compact) {
+            Box(
+                modifier = Modifier
+                    .size(outerSize)
+                    .background(
+                        Brush.radialGradient(
+                            listOf(nav.colorMid.copy(alpha = 0.48f), Color.Transparent)
+                        ),
+                        shape = CircleShape
+                    )
+            )
+        }
+        // 3D extruded base depth lip
+        Box(
+            modifier = Modifier
+                .offset(y = if (selected) 2.dp else 1.2.dp)
+                .size(width = faceW, height = faceH)
+                .clip(shape)
+                .background(if (selected) nav.colorDeep else Color(0xFF0A0D14))
+        )
+        // Main 3D beveled button face
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .offset(y = if (selected) (-0.5).dp else 0.dp)
+                .size(width = faceW, height = faceH)
+                .clip(shape)
+                .background(
+                    Brush.linearGradient(
+                        colors = if (selected) {
+                            listOf(nav.colorBright, nav.colorMid, nav.colorDeep)
+                        } else {
+                            listOf(
+                                nav.colorMid.copy(alpha = 0.30f),
+                                nav.colorDeep.copy(alpha = 0.50f)
+                            )
+                        }
+                    )
+                )
+                .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = if (selected) 0.72f else 0.28f),
+                            nav.colorDeep.copy(alpha = if (selected) 0.85f else 0.35f)
+                        )
+                    ),
+                    shape = shape
+                )
+        ) {
+            Icon(
+                imageVector = if (selected) nav.selectedIcon else nav.unselectedIcon,
+                contentDescription = null,
+                tint = Color.Black.copy(alpha = 0.45f),
+                modifier = Modifier
+                    .offset(y = 0.8.dp)
+                    .size(iconSize)
+            )
+            Icon(
+                imageVector = if (selected) nav.selectedIcon else nav.unselectedIcon,
+                contentDescription = nav.label,
+                tint = if (selected) Color(0xFF0B0E14) else nav.colorBright,
+                modifier = Modifier.size(iconSize)
+            )
+        }
+    }
+}
 
 @Composable
 fun MxBottomBar(
     activeTab: ActiveTab,
     strings: TranslationStrings,
-    onSelect: (ActiveTab) -> Unit
+    onSelect: (ActiveTab) -> Unit,
+    onOpenDsp: () -> Unit = {},
+    onQuickAdd: () -> Unit = {}
 ) {
     val items = remember(strings) { buildNavMeta(strings) }
-    NavigationBar(
-        containerColor = MxSurface1,
-        contentColor = MxTextPrimary,
-        tonalElevation = 0.dp
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
-        items.forEach { nav ->
-            val selected = activeTab == nav.tab
-            NavigationBarItem(
-                selected = selected,
-                onClick = { onSelect(nav.tab) },
-                modifier = Modifier.testTag(nav.tag),
-                icon = {
-                    Icon(
-                        imageVector = if (selected) nav.selectedIcon else nav.unselectedIcon,
-                        contentDescription = nav.label
-                    )
-                },
-                label = {
-                    Text(
-                        text = nav.label,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MxAmber,
-                    selectedTextColor = MxAmber,
-                    indicatorColor = MxAmber.copy(alpha = 0.16f),
-                    unselectedIconColor = MxTextMuted,
-                    unselectedTextColor = MxTextMuted
+        // Floating dark glass pill housing the 6 tabs
+        Surface(
+            color = MxSurfaceGlass,
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.dp, MxBorderStrong),
+            shadowElevation = 10.dp,
+            modifier = Modifier.weight(1f)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
+            ) {
+                items.forEach { nav ->
+                    val selected = activeTab == nav.tab
+                    val activePillColor = when (nav.tab) {
+                        ActiveTab.FOLDERS -> Color.White
+                        ActiveTab.MUSIC -> Color(0xFF10E594)
+                        else -> nav.colorBright
+                    }
+                    val activeTextColor = Color(0xFF07090D)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 50.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (selected) activePillColor else Color.Transparent)
+                            .clickable { onSelect(nav.tab) }
+                            .padding(horizontal = 1.dp, vertical = 4.dp)
+                            .testTag(nav.tag)
+                    ) {
+                        Nav3dIconBadge(nav = nav, selected = selected, compact = true)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = nav.label,
+                            color = if (selected) activeTextColor else MxTextSecondary,
+                            fontSize = 9.sp,
+                            lineHeight = 10.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        // DSP Studio square floating button
+        Surface(
+            color = MxSurface1,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, MxBorderStrong),
+            shadowElevation = 8.dp,
+            modifier = Modifier
+                .size(50.dp)
+                .clickable(onClick = onOpenDsp)
+                .testTag("dock_dsp_button")
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Filled.Tune,
+                    contentDescription = "Open Audio DSP Studio",
+                    tint = MxTextPrimary,
+                    modifier = Modifier.size(21.dp)
                 )
-            )
+            }
+        }
+
+        // Amber Quick Add (+) square floating button
+        Surface(
+            color = MxAmberLight,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, Color(0xFFFFE58F).copy(alpha = 0.7f)),
+            shadowElevation = 8.dp,
+            modifier = Modifier
+                .size(50.dp)
+                .clickable(onClick = onQuickAdd)
+                .testTag("dock_add_button")
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = "Quick add media",
+                    tint = Color(0xFF0A0C10),
+                    modifier = Modifier.size(24.dp)
+                )
+            }
         }
     }
 }
@@ -220,24 +440,20 @@ fun MxNavigationRail(
                 selected = selected,
                 onClick = { onSelect(nav.tab) },
                 modifier = Modifier.testTag(nav.tag),
-                icon = {
-                    Icon(
-                        imageVector = if (selected) nav.selectedIcon else nav.unselectedIcon,
-                        contentDescription = nav.label
-                    )
-                },
+                icon = { Nav3dIconBadge(nav = nav, selected = selected) },
                 label = {
                     Text(
                         text = nav.label,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                     )
                 },
                 colors = NavigationRailItemDefaults.colors(
-                    selectedIconColor = MxAmber,
-                    selectedTextColor = MxAmber,
-                    indicatorColor = MxAmber.copy(alpha = 0.16f),
-                    unselectedIconColor = MxTextMuted,
+                    selectedIconColor = nav.colorBright,
+                    selectedTextColor = nav.colorBright,
+                    indicatorColor = Color.Transparent,
+                    unselectedIconColor = nav.colorMid,
                     unselectedTextColor = MxTextMuted
                 )
             )
@@ -355,14 +571,14 @@ fun StreamUrlDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "Paste a direct MP4/MKV/M3U8/MPD link or YouTube URL.",
+                    "Paste a direct MP4/MKV/M3U8/MPD link, magnet: URI, .torrent URL, or YouTube URL.",
                     color = MxTextSecondary,
                     style = MaterialTheme.typography.bodySmall
                 )
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text("Stream URL (https://...)") },
+                    label = { Text("Stream / Magnet / .torrent URL") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("stream_url_input")
                 )

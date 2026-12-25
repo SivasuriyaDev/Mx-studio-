@@ -10,6 +10,7 @@ data class MovieTrailerItem(
     val thumbnailUrl: String,
     val duration: String? = null,
     val type: String = "Trailer",
+    val language: String = "Tamil",
     val embedUrl: String = "",
     val watchUrl: String = "",
     val quality: String? = null
@@ -102,6 +103,8 @@ data class MovieStreamOption(
     val seeders: Int = 0,
     val directUrl: String? = null,
     val infoHash: String? = null,
+    val magnetUri: String? = null,
+    val isTorrentFile: Boolean = false,
     val fileIdx: Int? = null,
     val filename: String? = null,
     val userAgent: String? = null,

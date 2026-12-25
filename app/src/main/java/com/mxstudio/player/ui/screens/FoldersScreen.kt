@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -63,13 +64,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -87,6 +85,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mxstudio.player.data.LibraryStateUtils
 import com.mxstudio.player.data.SubtitleParser
 import com.mxstudio.player.model.FolderGroup
@@ -96,10 +95,22 @@ import com.mxstudio.player.model.MediaPlaylist
 import com.mxstudio.player.model.SortField
 import com.mxstudio.player.ui.MxUiState
 import com.mxstudio.player.ui.components.FileEditDialog
+import com.mxstudio.player.ui.components.FloatingResumeOrb
+import com.mxstudio.player.ui.components.HeroContinueWatchingCard
 import com.mxstudio.player.ui.components.MediaInfoDialog
 import com.mxstudio.player.ui.components.MediaThumbnail
+import com.mxstudio.player.ui.components.MxCountFilterChip
+import com.mxstudio.player.ui.components.MxPillSearchBar
+import com.mxstudio.player.ui.components.MxSortLayoutDspBar
+import com.mxstudio.player.ui.components.MxStudioHeader
+import com.mxstudio.player.ui.components.ResumeControlDeck
+import com.mxstudio.player.ui.components.UpNextQueueCard
+import com.mxstudio.player.ui.theme.JetBrainsMonoFamily
+import com.mxstudio.player.ui.theme.ManropeFontFamily
 import com.mxstudio.player.ui.theme.MxAmber
+import com.mxstudio.player.ui.theme.MxAmberLight
 import com.mxstudio.player.ui.theme.MxBorder
+import com.mxstudio.player.ui.theme.MxBorderStrong
 import com.mxstudio.player.ui.theme.MxCanvas
 import com.mxstudio.player.ui.theme.MxCyan
 import com.mxstudio.player.ui.theme.MxEmerald
@@ -111,8 +122,10 @@ import com.mxstudio.player.ui.theme.MxTextPrimary
 import com.mxstudio.player.ui.theme.MxTextSecondary
 
 private enum class LibraryFilterMode(val label: String) {
-    FOLDERS("Folders"),
+    ALL("All"),
     ALL_VIDEOS("Videos"),
+    IN_PROGRESS("In Progress"),
+    UNWATCHED("Unwatched"),
     PLAYLISTS("Playlists")
 }
 
@@ -137,11 +150,15 @@ fun FoldersScreen(
     onDeleteFolder: (String) -> Unit,
     onCreatePlaylist: (String, List<String>) -> Unit,
     onAddToPlaylist: (String, Set<String>) -> Unit,
-    onDeletePlaylist: (String) -> Unit
+    onDeletePlaylist: (String) -> Unit,
+    onToggleResumePlayback: (Boolean) -> Unit,
+    onResumeVideo: () -> Unit,
+    onResumeAudio: () -> Unit,
+    onOpenAudioStudio: () -> Unit = {}
 ) {
     val strings = uiState.strings
     var searchQuery by remember { mutableStateOf("") }
-    var filterMode by remember { mutableStateOf(LibraryFilterMode.FOLDERS) }
+    var filterMode by remember { mutableStateOf(LibraryFilterMode.ALL) }
     var sortField by remember { mutableStateOf(SortField.DATE) }
     var sortAsc by remember { mutableStateOf(false) }
     var isGridView by remember { mutableStateOf(false) }
@@ -176,6 +193,18 @@ fun FoldersScreen(
         BackHandler { onSelectPlaylist(null) }
     }
 
+    val videoCount = remember(uiState.publicItems) {
+        uiState.publicItems.count { it.kind == MediaKind.VIDEO }
+    }
+    val inProgressItems = remember(uiState.publicItems, uiState.continueWatching) {
+        val merged = (uiState.continueWatching + uiState.publicItems.filter { it.resumeSec > 1.0 })
+            .distinctBy { it.id }
+        merged
+    }
+    val unwatchedItems = remember(uiState.publicItems) {
+        uiState.publicItems.filter { it.resumeSec <= 1.0 }
+    }
+
     val folderGroups = remember(uiState.folders, searchQuery, sortField, sortAsc) {
         val q = searchQuery.trim().lowercase()
         val filtered = if (q.isEmpty()) uiState.folders else uiState.folders.filter { fg ->
@@ -189,7 +218,7 @@ fun FoldersScreen(
         }
     }
 
-    val activeDetailItems = remember(selectedFolder, selectedPlaylist, uiState.publicItems, searchQuery, sortField, sortAsc, filterMode) {
+    val activeDetailItems = remember(selectedFolder, selectedPlaylist, uiState.publicItems, inProgressItems, unwatchedItems, searchQuery, sortField, sortAsc, filterMode) {
         val base = when {
             selectedFolder != null -> uiState.publicItems.filter { it.folder == selectedFolder }
             selectedPlaylist != null -> {
@@ -197,6 +226,8 @@ fun FoldersScreen(
                 selectedPlaylist.itemIds.mapNotNull { map[it] }
             }
             filterMode == LibraryFilterMode.ALL_VIDEOS -> uiState.publicItems.filter { it.kind == MediaKind.VIDEO }
+            filterMode == LibraryFilterMode.IN_PROGRESS -> inProgressItems
+            filterMode == LibraryFilterMode.UNWATCHED -> unwatchedItems
             else -> emptyList()
         }
         val q = searchQuery.trim().lowercase()
@@ -206,462 +237,587 @@ fun FoldersScreen(
         LibraryStateUtils.sortMediaItems(searched, sortField, sortAsc)
     }
 
-    Column(
+    val lastVideoItem = remember(uiState.persisted.libraryItems, uiState.persisted.lastVideoId) {
+        LibraryStateUtils.selectLastResumeItem(
+            uiState.persisted.libraryItems,
+            uiState.persisted.lastVideoId,
+            MediaKind.VIDEO,
+            fallbackToFirst = true
+        )
+    }
+    val lastAudioItem = remember(uiState.persisted.libraryItems, uiState.persisted.lastAudioId) {
+        LibraryStateUtils.selectLastResumeItem(
+            uiState.persisted.libraryItems,
+            uiState.persisted.lastAudioId,
+            MediaKind.AUDIO,
+            fallbackToFirst = true
+        )
+    }
+    val heroItem = remember(uiState.continueWatching, lastVideoItem, uiState.publicItems) {
+        uiState.continueWatching.firstOrNull()
+            ?: lastVideoItem
+            ?: uiState.publicItems.firstOrNull()
+    }
+    val upNextItems = remember(heroItem, uiState.continueWatching, uiState.publicItems) {
+        val heroId = heroItem?.id
+        val queued = (uiState.continueWatching.filter { it.id != heroId } +
+            uiState.publicItems.filter { it.id != heroId && it.kind == MediaKind.VIDEO })
+            .distinctBy { it.id }
+            .take(3)
+        queued
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MxCanvas)
     ) {
-        // Header Bar
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // OTT Studio Header
             if (selectedFolder != null || selectedPlaylist != null) {
-                IconButton(
-                    onClick = {
+                MxStudioHeader(
+                    title = selectedFolder ?: selectedPlaylist?.name.orEmpty(),
+                    subtitlePrefix = "${activeDetailItems.size} item(s)",
+                    subtitleHighlight = if (selectedFolder != null) "Folder" else "Playlist",
+                    onBack = {
                         selectedIds = emptySet()
                         if (selectedFolder != null) onOpenFolder(null) else onSelectPlaylist(null)
-                    },
-                    modifier = Modifier.testTag("folder_back_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = MxTextPrimary)
-                }
-                Spacer(Modifier.width(4.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = selectedFolder ?: selectedPlaylist?.name.orEmpty(),
-                        color = MxTextPrimary,
-                        style = MaterialTheme.typography.titleLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${activeDetailItems.size} item(s)",
-                        color = MxTextMuted,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
+                    }
+                )
             } else {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = strings.mediaFoldersTitle,
-                        color = MxAmber,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "${uiState.publicItems.size} files · ${uiState.folders.size} folders",
-                        color = MxTextMuted,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            }
-
-            Box {
-                IconButton(onClick = { sortMenuOpen = true }, modifier = Modifier.testTag("sort_button")) {
-                    Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Sort media", tint = MxTextSecondary)
-                }
-                DropdownMenu(
-                    expanded = sortMenuOpen,
-                    onDismissRequest = { sortMenuOpen = false },
-                    containerColor = MxSurface2
-                ) {
-                    SortField.entries.forEach { field ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "${field.label} ${if (sortField == field) (if (sortAsc) "↑" else "↓") else ""}",
-                                    color = if (sortField == field) MxAmber else MxTextPrimary
-                                )
-                            },
-                            onClick = {
-                                if (sortField == field) sortAsc = !sortAsc else {
-                                    sortField = field
-                                    sortAsc = true
-                                }
-                                sortMenuOpen = false
-                            }
-                        )
-                    }
-                }
-            }
-            IconButton(
-                onClick = { isGridView = !isGridView },
-                modifier = Modifier.testTag("toggle_layout_button")
-            ) {
-                Icon(
-                    imageVector = if (isGridView) Icons.Filled.ViewList else Icons.Filled.GridView,
-                    contentDescription = "Toggle grid or list",
-                    tint = MxTextSecondary
+                MxStudioHeader(
+                    title = "Auto-Detected Folders",
+                    subtitlePrefix = "${uiState.folders.size} folders",
+                    subtitleHighlight = "Device Storage"
                 )
             }
-        }
 
-        // Batch Multi-Select Toolbar
-        if (selectedIds.isNotEmpty()) {
-            Surface(
-                color = MxSurface2,
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, MxAmber.copy(alpha = 0.45f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            // Batch Multi-Select Toolbar
+            if (selectedIds.isNotEmpty()) {
+                Surface(
+                    color = MxSurface2,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MxAmber.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
                 ) {
-                    Text(
-                        text = "${selectedIds.size} selected",
-                        color = MxAmber,
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = { selectedIds = activeDetailItems.map { it.id }.toSet() }) {
-                        Icon(Icons.Filled.SelectAll, contentDescription = "Select all", tint = MxTextPrimary)
-                    }
-                    IconButton(onClick = { moveTargetIds = selectedIds }) {
-                        Icon(Icons.Filled.DriveFileMove, contentDescription = "Move to folder", tint = MxCyan)
-                    }
-                    IconButton(onClick = {
-                        onSetPrivate(selectedIds, true)
-                        selectedIds = emptySet()
-                    }) {
-                        Icon(Icons.Filled.Lock, contentDescription = "Move to vault", tint = MxAmber)
-                    }
-                    IconButton(onClick = {
-                        onDeleteItems(selectedIds)
-                        selectedIds = emptySet()
-                    }) {
-                        Icon(Icons.Filled.Delete, contentDescription = "Delete selected", tint = MxRose)
-                    }
-                    IconButton(onClick = { selectedIds = emptySet() }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Clear selection", tint = MxTextMuted)
-                    }
-                }
-            }
-        }
-
-        // Search Input
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = { Text(strings.searchPlaceholder, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = MxTextMuted) },
-            trailingIcon = {
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { searchQuery = "" }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Clear search", tint = MxTextMuted)
-                    }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp)
-                .testTag("folders_search_input")
-        )
-
-        // Quick Action & Filter Row when on Top Level
-        if (selectedFolder == null && selectedPlaylist == null) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(LibraryFilterMode.entries) { mode ->
-                    FilterChip(
-                        selected = filterMode == mode,
-                        onClick = { filterMode = mode },
-                        label = { Text(mode.label) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MxAmber.copy(alpha = 0.2f),
-                            selectedLabelColor = MxAmber
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "${selectedIds.size} selected",
+                            color = MxAmber,
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.weight(1f)
                         )
-                    )
-                }
-                item {
-                    OutlinedButton(
-                        onClick = { safTreeLauncher.launch(null) },
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, MxCyan.copy(alpha = 0.4f)),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        modifier = Modifier.testTag("scan_folder_button")
-                    ) {
-                        Icon(Icons.Filled.CreateNewFolder, contentDescription = null, tint = MxCyan, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(strings.scanFolderCta, color = MxCyan, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                item {
-                    OutlinedButton(
-                        onClick = { docPickerLauncher.launch(arrayOf("video/*", "audio/*")) },
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, MxBorder),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        modifier = Modifier.testTag("pick_media_button")
-                    ) {
-                        Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = MxTextPrimary, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(strings.openFileBtn, color = MxTextPrimary, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                item {
-                    OutlinedButton(
-                        onClick = {
-                            photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                        },
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, MxBorder),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        modifier = Modifier.testTag("photo_picker_button")
-                    ) {
-                        Icon(Icons.Filled.PhotoLibrary, contentDescription = null, tint = MxEmerald, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Gallery", color = MxEmerald, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                item {
-                    OutlinedButton(
-                        onClick = onOpenStreamDialog,
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, MxAmber.copy(alpha = 0.4f)),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        modifier = Modifier.testTag("stream_url_button")
-                    ) {
-                        Icon(Icons.Filled.Link, contentDescription = null, tint = MxAmber, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(strings.streamUrlBtn, color = MxAmber, style = MaterialTheme.typography.labelMedium)
+                        IconButton(onClick = { selectedIds = activeDetailItems.map { it.id }.toSet() }) {
+                            Icon(Icons.Filled.SelectAll, contentDescription = "Select all", tint = MxTextPrimary)
+                        }
+                        IconButton(onClick = { moveTargetIds = selectedIds }) {
+                            Icon(Icons.Filled.DriveFileMove, contentDescription = "Move to folder", tint = MxCyan)
+                        }
+                        IconButton(onClick = {
+                            onSetPrivate(selectedIds, true)
+                            selectedIds = emptySet()
+                        }) {
+                            Icon(Icons.Filled.Lock, contentDescription = "Move to vault", tint = MxAmber)
+                        }
+                        IconButton(onClick = {
+                            onDeleteItems(selectedIds)
+                            selectedIds = emptySet()
+                        }) {
+                            Icon(Icons.Filled.Delete, contentDescription = "Delete selected", tint = MxRose)
+                        }
+                        IconButton(onClick = { selectedIds = emptySet() }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Clear selection", tint = MxTextMuted)
+                        }
                     }
                 }
             }
-        }
 
-        if (uiState.scanningStorage) {
-            LinearProgressIndicator(
-                color = MxCyan,
-                trackColor = MxSurface2,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            Spacer(Modifier.height(6.dp))
+
+            // Full-Pill Search Bar
+            MxPillSearchBar(
+                query = searchQuery,
+                placeholder = "Search folders, videos, audio codecs...",
+                onQueryChange = { searchQuery = it },
+                testTag = "folders_search_input"
             )
-            uiState.scanStatusText?.let {
-                Text(
-                    text = it,
-                    color = MxCyan,
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-            }
-        }
 
-        // Main Body
-        when {
-            selectedFolder != null || selectedPlaylist != null || filterMode == LibraryFilterMode.ALL_VIDEOS -> {
-                if (activeDetailItems.isEmpty()) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("No media items match this view", color = MxTextMuted)
-                    }
-                } else if (isGridView) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(164.dp),
-                        contentPadding = PaddingValues(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxSize()
+            Spacer(Modifier.height(10.dp))
+
+            // Sort + Segmented Grid/List + DSP Row
+            MxSortLayoutDspBar(
+                sortLabel = if (sortField == SortField.DATE) "Recent" else sortField.label,
+                isGridView = isGridView,
+                onSortClick = { sortMenuOpen = true },
+                onSelectGrid = { isGridView = it },
+                onOpenDsp = onOpenAudioStudio,
+                sortMenuContent = {
+                    DropdownMenu(
+                        expanded = sortMenuOpen,
+                        onDismissRequest = { sortMenuOpen = false },
+                        containerColor = MxSurface2
                     ) {
-                        items(activeDetailItems, key = { it.id }) { item ->
-                            MediaGridCard(
-                                item = item,
-                                selected = item.id in selectedIds,
+                        SortField.entries.forEach { field ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "${if (field == SortField.DATE) "Recent" else field.label} ${if (sortField == field) (if (sortAsc) "↑" else "↓") else ""}",
+                                        color = if (sortField == field) MxAmberLight else MxTextPrimary
+                                    )
+                                },
                                 onClick = {
-                                    if (selectedIds.isNotEmpty()) {
-                                        selectedIds = if (item.id in selectedIds) selectedIds - item.id else selectedIds + item.id
-                                    } else {
-                                        onPlayItem(item, activeDetailItems.map { it.id })
+                                    if (sortField == field) sortAsc = !sortAsc else {
+                                        sortField = field
+                                        sortAsc = false
                                     }
-                                },
-                                onLongClick = {
-                                    selectedIds = if (item.id in selectedIds) selectedIds - item.id else selectedIds + item.id
-                                },
-                                onMoreClick = { infoItem = item }
+                                    sortMenuOpen = false
+                                }
                             )
                         }
                     }
-                } else {
+                }
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            // Count Filter Chips Row
+            if (selectedFolder == null && selectedPlaylist == null) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item {
+                        MxCountFilterChip(
+                            label = "All",
+                            count = uiState.publicItems.size,
+                            selected = filterMode == LibraryFilterMode.ALL,
+                            onClick = { filterMode = LibraryFilterMode.ALL },
+                            testTag = "filter_chip_all"
+                        )
+                    }
+                    item {
+                        MxCountFilterChip(
+                            label = "Videos",
+                            count = videoCount,
+                            selected = filterMode == LibraryFilterMode.ALL_VIDEOS,
+                            onClick = { filterMode = LibraryFilterMode.ALL_VIDEOS },
+                            testTag = "filter_chip_videos"
+                        )
+                    }
+                    item {
+                        MxCountFilterChip(
+                            label = "In Progress",
+                            count = inProgressItems.size,
+                            selected = filterMode == LibraryFilterMode.IN_PROGRESS,
+                            onClick = { filterMode = LibraryFilterMode.IN_PROGRESS },
+                            testTag = "filter_chip_in_progress"
+                        )
+                    }
+                    item {
+                        MxCountFilterChip(
+                            label = "Unwatched",
+                            count = unwatchedItems.size,
+                            selected = filterMode == LibraryFilterMode.UNWATCHED,
+                            onClick = { filterMode = LibraryFilterMode.UNWATCHED },
+                            testTag = "filter_chip_unwatched"
+                        )
+                    }
+                    item {
+                        MxCountFilterChip(
+                            label = "Playlists",
+                            count = uiState.persisted.playlists.size,
+                            selected = filterMode == LibraryFilterMode.PLAYLISTS,
+                            onClick = { filterMode = LibraryFilterMode.PLAYLISTS },
+                            testTag = "filter_chip_playlists"
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+
+            if (uiState.scanningStorage) {
+                LinearProgressIndicator(
+                    color = MxCyan,
+                    trackColor = MxSurface2,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+                uiState.scanStatusText?.let {
+                    Text(
+                        text = it,
+                        color = MxCyan,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            // Main Body
+            when {
+                selectedFolder != null || selectedPlaylist != null ||
+                    filterMode == LibraryFilterMode.ALL_VIDEOS ||
+                    filterMode == LibraryFilterMode.IN_PROGRESS ||
+                    filterMode == LibraryFilterMode.UNWATCHED -> {
+                    if (activeDetailItems.isEmpty()) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("No media items match this view", color = MxTextMuted)
+                        }
+                    } else if (isGridView) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(164.dp),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(activeDetailItems, key = { it.id }) { item ->
+                                MediaGridCard(
+                                    item = item,
+                                    selected = item.id in selectedIds,
+                                    onClick = {
+                                        if (selectedIds.isNotEmpty()) {
+                                            selectedIds = if (item.id in selectedIds) selectedIds - item.id else selectedIds + item.id
+                                        } else {
+                                            onPlayItem(item, activeDetailItems.map { it.id })
+                                        }
+                                    },
+                                    onLongClick = {
+                                        selectedIds = if (item.id in selectedIds) selectedIds - item.id else selectedIds + item.id
+                                    },
+                                    onMoreClick = { infoItem = item }
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(activeDetailItems, key = { it.id }) { item ->
+                                MediaListRow(
+                                    item = item,
+                                    selected = item.id in selectedIds,
+                                    onClick = {
+                                        if (selectedIds.isNotEmpty()) {
+                                            selectedIds = if (item.id in selectedIds) selectedIds - item.id else selectedIds + item.id
+                                        } else {
+                                            onPlayItem(item, activeDetailItems.map { it.id })
+                                        }
+                                    },
+                                    onLongClick = {
+                                        selectedIds = if (item.id in selectedIds) selectedIds - item.id else selectedIds + item.id
+                                    },
+                                    onQueueNext = { onAddToQueueNext(item) },
+                                    onToggleFavorite = { onToggleFavorite(item.id) },
+                                    onShowInfo = { infoItem = item },
+                                    onEdit = { editItem = item },
+                                    onMoveToPlaylist = { playlistAssignIds = setOf(item.id) },
+                                    onMoveToVault = { onSetPrivate(setOf(item.id), true) },
+                                    onDelete = { onDeleteItems(setOf(item.id)) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                filterMode == LibraryFilterMode.PLAYLISTS -> {
                     LazyColumn(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(activeDetailItems, key = { it.id }) { item ->
-                            MediaListRow(
-                                item = item,
-                                selected = item.id in selectedIds,
-                                onClick = {
-                                    if (selectedIds.isNotEmpty()) {
-                                        selectedIds = if (item.id in selectedIds) selectedIds - item.id else selectedIds + item.id
-                                    } else {
-                                        onPlayItem(item, activeDetailItems.map { it.id })
-                                    }
-                                },
-                                onLongClick = {
-                                    selectedIds = if (item.id in selectedIds) selectedIds - item.id else selectedIds + item.id
-                                },
-                                onQueueNext = { onAddToQueueNext(item) },
-                                onToggleFavorite = { onToggleFavorite(item.id) },
-                                onShowInfo = { infoItem = item },
-                                onEdit = { editItem = item },
-                                onMoveToPlaylist = { playlistAssignIds = setOf(item.id) },
-                                onMoveToVault = { onSetPrivate(setOf(item.id), true) },
-                                onDelete = { onDeleteItems(setOf(item.id)) }
-                            )
-                        }
-                    }
-                }
-            }
-
-            filterMode == LibraryFilterMode.PLAYLISTS -> {
-                LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    item {
-                        Button(
-                            onClick = { showCreatePlaylistDialog = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = MxAmber, contentColor = MxCanvas),
-                            modifier = Modifier.fillMaxWidth().testTag("create_playlist_btn")
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Create New Playlist")
-                        }
-                    }
-                    if (uiState.persisted.playlists.isEmpty()) {
                         item {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                                contentAlignment = Alignment.Center
+                            Button(
+                                onClick = { showCreatePlaylistDialog = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = MxAmberLight, contentColor = MxCanvas),
+                                modifier = Modifier.fillMaxWidth().testTag("create_playlist_btn")
                             ) {
-                                Text("No playlists yet. Create one or add items from any folder.", color = MxTextMuted)
+                                Icon(Icons.Filled.Add, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Create New Playlist", fontWeight = FontWeight.Bold)
                             }
                         }
-                    } else {
-                        items(uiState.persisted.playlists, key = { it.id }) { pl ->
-                            PlaylistRowCard(
-                                playlist = pl,
-                                onOpen = { onSelectPlaylist(pl.id) },
-                                onDelete = { onDeletePlaylist(pl.id) }
-                            )
-                        }
-                    }
-                }
-            }
-
-            else -> {
-                LazyColumn(
-                    contentPadding = PaddingValues(bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    // Connected Storage Card
-                    if (uiState.persisted.connectedTreeUri == null) {
-                        item {
-                            Surface(
-                                color = MxSurface1,
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, MxCyan.copy(alpha = 0.25f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp)
-                            ) {
-                                Column(modifier = Modifier.padding(14.dp)) {
-                                    Text(strings.storageBannerTitle, color = MxTextPrimary, style = MaterialTheme.typography.titleSmall)
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(strings.storageBannerDesc, color = MxTextSecondary, style = MaterialTheme.typography.bodySmall)
-                                    Spacer(Modifier.height(10.dp))
-                                    Button(
-                                        onClick = { safTreeLauncher.launch(null) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = MxCyan, contentColor = MxCanvas)
-                                    ) {
-                                        Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(strings.connectStorageBtn)
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        item {
-                            Surface(
-                                color = MxSurface1,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, MxBorder),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        if (uiState.persisted.playlists.isEmpty()) {
+                            item {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Filled.Folder, contentDescription = null, tint = MxEmerald, modifier = Modifier.size(20.dp))
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(
-                                        "Storage Connected",
-                                        color = MxTextPrimary,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    TextButton(onClick = onRescanSafTree) {
-                                        Icon(Icons.Filled.Refresh, contentDescription = null, tint = MxCyan, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Re-Scan", color = MxCyan)
-                                    }
+                                    Text("No playlists yet. Create one or add items from any folder.", color = MxTextMuted)
                                 }
                             }
-                        }
-                    }
-
-                    // Continue Watching Row
-                    if (uiState.continueWatching.isNotEmpty()) {
-                        item {
-                            Column {
-                                Text(
-                                    text = strings.continueWatching,
-                                    color = MxTextPrimary,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                        } else {
+                            items(uiState.persisted.playlists, key = { it.id }) { pl ->
+                                PlaylistRowCard(
+                                    playlist = pl,
+                                    onOpen = { onSelectPlaylist(pl.id) },
+                                    onDelete = { onDeletePlaylist(pl.id) }
                                 )
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    LazyColumn(
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        // Hero Continue Watching Card
+                        if (heroItem != null && searchQuery.isBlank()) {
+                            item(key = "hero_continue_watching") {
+                                HeroContinueWatchingCard(
+                                    item = heroItem,
+                                    onPlay = { onPlayItem(heroItem, null) },
+                                    onInfo = { infoItem = heroItem }
+                                )
+                            }
+                        }
+
+                        // Up Next Queued Card
+                        if (upNextItems.isNotEmpty() && searchQuery.isBlank()) {
+                            item(key = "up_next_queue") {
+                                UpNextQueueCard(
+                                    items = upNextItems,
+                                    onPlayItem = { onPlayItem(it, null) }
+                                )
+                            }
+                        }
+
+                        // Resume Play Control Switch & Distinct App-Icon Styled Medallions
+                        if (searchQuery.isBlank()) {
+                            item(key = "resume_control_deck") {
+                                ResumeControlDeck(
+                                    resumeEnabled = uiState.persisted.settings.resumePlayback,
+                                    lastVideoItem = lastVideoItem,
+                                    lastAudioItem = lastAudioItem,
+                                    onToggleResumeEnabled = onToggleResumePlayback,
+                                    onResumeVideo = onResumeVideo,
+                                    onResumeAudio = onResumeAudio
+                                )
+                            }
+                        }
+
+                        // Quick Import / Storage Bar
+                        item(key = "storage_bar") {
+                            if (uiState.persisted.connectedTreeUri == null) {
+                                Surface(
+                                    color = MxSurface1,
+                                    shape = RoundedCornerShape(18.dp),
+                                    border = BorderStroke(1.dp, MxCyan.copy(alpha = 0.25f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
                                 ) {
-                                    items(uiState.continueWatching, key = { it.id }) { cw ->
-                                        ContinueWatchingCard(
-                                            item = cw,
-                                            onClick = { onPlayItem(cw, null) }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(14.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(strings.storageBannerTitle, color = MxTextPrimary, style = MaterialTheme.typography.titleSmall)
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(strings.storageBannerDesc, color = MxTextSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        Button(
+                                            onClick = { safTreeLauncher.launch(null) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = MxCyan, contentColor = MxCanvas),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                            modifier = Modifier.testTag("scan_folder_button")
+                                        ) {
+                                            Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Scan", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    color = MxSurface1,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, MxBorderStrong),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Folder, contentDescription = null, tint = MxEmerald, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            "Device Storage Connected",
+                                            color = MxTextPrimary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(onClick = onRescanSafTree) {
+                                            Icon(Icons.Filled.Refresh, contentDescription = null, tint = MxCyan, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Re-Scan", color = MxCyan)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Compact Quick Source Chips
+                        item(key = "quick_sources") {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                item {
+                                    Surface(
+                                        color = MxSurface1,
+                                        shape = CircleShape,
+                                        border = BorderStroke(1.dp, MxBorderStrong),
+                                        modifier = Modifier
+                                            .clickable { docPickerLauncher.launch(arrayOf("video/*", "audio/*")) }
+                                            .testTag("pick_media_button")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                        ) {
+                                            Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = MxTextPrimary, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(strings.openFileBtn, color = MxTextPrimary, style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+                                item {
+                                    Surface(
+                                        color = MxSurface1,
+                                        shape = CircleShape,
+                                        border = BorderStroke(1.dp, MxBorderStrong),
+                                        modifier = Modifier
+                                            .clickable {
+                                                photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                                            }
+                                            .testTag("photo_picker_button")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                        ) {
+                                            Icon(Icons.Filled.PhotoLibrary, contentDescription = null, tint = MxEmerald, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Gallery", color = MxEmerald, style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+                                item {
+                                    Surface(
+                                        color = MxSurface1,
+                                        shape = CircleShape,
+                                        border = BorderStroke(1.dp, MxAmber.copy(alpha = 0.4f)),
+                                        modifier = Modifier
+                                            .clickable(onClick = onOpenStreamDialog)
+                                            .testTag("stream_url_button")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                        ) {
+                                            Icon(Icons.Filled.Link, contentDescription = null, tint = MxAmberLight, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(strings.streamUrlBtn, color = MxAmberLight, style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Folder section header
+                        item(key = "folders_header") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "FOLDERS",
+                                    color = MxTextSecondary,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    letterSpacing = 1.4.sp
+                                )
+                                Text(
+                                    text = "${folderGroups.size} detected",
+                                    color = MxTextMuted,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+
+                        if (isGridView) {
+                            val pairs = folderGroups.chunked(2)
+                            items(pairs, key = { row -> row.joinToString("-") { it.name } }) { rowItems ->
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
+                                ) {
+                                    rowItems.forEach { fg ->
+                                        FolderGridTile(
+                                            group = fg,
+                                            onClick = { onOpenFolder(fg.name) },
+                                            modifier = Modifier.weight(1f)
                                         )
                                     }
+                                    if (rowItems.size == 1) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
                                 }
+                            }
+                        } else {
+                            items(folderGroups, key = { it.name }) { fg ->
+                                FolderCardRow(
+                                    group = fg,
+                                    onClick = { onOpenFolder(fg.name) },
+                                    onRename = { renameFolderTarget = fg.name },
+                                    onDelete = { onDeleteFolder(fg.name) }
+                                )
                             }
                         }
                     }
-
-                    // Folders List
-                    items(folderGroups, key = { it.name }) { fg ->
-                        FolderCardRow(
-                            group = fg,
-                            onClick = { onOpenFolder(fg.name) },
-                            onRename = { renameFolderTarget = fg.name },
-                            onDelete = { onDeleteFolder(fg.name) }
-                        )
-                    }
                 }
             }
+        }
+
+        // Floating bottom-right Golden-Amber Video Resume Orb
+        if (selectedFolder == null && selectedPlaylist == null) {
+            val vidProgress = if (lastVideoItem != null && lastVideoItem.durationSec > 0) {
+                (lastVideoItem.resumeSec / lastVideoItem.durationSec.toDouble()).toFloat().coerceIn(0.08f, 1f)
+            } else 0.35f
+            FloatingResumeOrb(
+                progress = vidProgress,
+                primaryBright = Color(0xFFFFD54F),
+                primaryMid = MxAmber,
+                primaryDark = Color(0xFFB45309),
+                badgeIcon = Icons.Filled.Movie,
+                contentDescription = "Resume last video",
+                testTag = "floating_resume_video_orb",
+                onClick = onResumeVideo,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 14.dp, bottom = 12.dp)
+            )
         }
     }
 
@@ -894,8 +1050,8 @@ private fun FolderCardRow(
     var menuOpen by remember { mutableStateOf(false) }
     Surface(
         color = MxSurface1,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MxBorder),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, MxBorderStrong),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
@@ -908,9 +1064,8 @@ private fun FolderCardRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(12.dp)),
-                contentAlignment = Alignment.Center
+                    .size(58.dp)
+                    .clip(RoundedCornerShape(14.dp))
             ) {
                 MediaThumbnail(
                     drawableResName = group.previewDrawableResName,
@@ -919,30 +1074,47 @@ private fun FolderCardRow(
                     modifier = Modifier.fillMaxSize()
                 )
                 Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.35f)),
-                    contentAlignment = Alignment.Center
+                        .align(Alignment.BottomStart)
+                        .padding(4.dp)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xD8080A0F))
                 ) {
-                    Icon(Icons.Filled.Folder, contentDescription = null, tint = MxAmber)
+                    Icon(
+                        imageVector = Icons.Filled.Folder,
+                        contentDescription = null,
+                        tint = MxAmberLight,
+                        modifier = Modifier.size(12.dp)
+                    )
                 }
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = group.name,
                     color = MxTextPrimary,
-                    style = MaterialTheme.typography.titleSmall,
+                    fontFamily = ManropeFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(4.dp))
                 val breakdown = buildList {
                     if (group.videoCount > 0) add("${group.videoCount} video${if (group.videoCount == 1) "" else "s"}")
                     if (group.audioCount > 0) add("${group.audioCount} audio")
                     add(SubtitleParser.formatFileSize(group.totalSizeBytes))
-                }.joinToString(" · ")
-                Text(breakdown, color = MxTextMuted, style = MaterialTheme.typography.bodySmall)
+                }.joinToString("  ·  ")
+                Text(
+                    text = breakdown,
+                    color = MxTextMuted,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             Box {
                 IconButton(onClick = { menuOpen = true }) {
@@ -964,6 +1136,73 @@ private fun FolderCardRow(
                         onClick = { menuOpen = false; onDelete() }
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderGridTile(
+    group: FolderGroup,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MxSurface1,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, MxBorderStrong),
+        modifier = modifier
+            .clickable(onClick = onClick)
+            .testTag("folder_grid_${group.name}")
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 10f)
+            ) {
+                MediaThumbnail(
+                    drawableResName = group.previewDrawableResName,
+                    imageUrl = group.previewThumbnailUrl,
+                    contentDescription = group.name,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xD8080A0F))
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Folder,
+                        contentDescription = null,
+                        tint = MxAmberLight,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            }
+            Column(modifier = Modifier.padding(10.dp)) {
+                Text(
+                    text = group.name,
+                    color = MxTextPrimary,
+                    fontFamily = ManropeFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "${group.items.size} items · ${SubtitleParser.formatFileSize(group.totalSizeBytes)}",
+                    color = MxTextMuted,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

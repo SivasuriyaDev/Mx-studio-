@@ -29,7 +29,9 @@ import com.mxstudio.player.model.BufferProfile
 import com.mxstudio.player.model.DecoderMode
 import com.mxstudio.player.model.DspEngineState
 import com.mxstudio.player.model.MediaKind
+import com.mxstudio.player.model.RepeatMode
 import com.mxstudio.player.network.ConnectivityRepository
+import com.mxstudio.player.service.NotificationArtworkHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -72,12 +74,53 @@ class MxPlayerController(context: Context) {
 
     @Volatile var onSkipNextRequested: (() -> Unit)? = null
     @Volatile var onSkipPreviousRequested: (() -> Unit)? = null
+    @Volatile var onToggleFavoriteRequested: (() -> Unit)? = null
+    @Volatile var onToggleShuffleRequested: (() -> Unit)? = null
+    @Volatile var onCycleRepeatRequested: (() -> Unit)? = null
+    @Volatile var onClosePlaybackRequested: (() -> Unit)? = null
+    @Volatile var onNotificationStateChanged: (() -> Unit)? = null
     @Volatile var onPlayerRecreated: ((ExoPlayer) -> Unit)? = null
+
+    @Volatile var currentTitle: String = "MX Studio"
+        private set
+    @Volatile var currentSubtitle: String = "Hi-Fi Audio"
+        private set
+    @Volatile var currentAlbum: String = "MX Studio"
+        private set
+    @Volatile var currentIsAudio: Boolean = true
+        private set
+    @Volatile var currentIsFavorite: Boolean = false
+        private set
+    @Volatile var currentShuffleEnabled: Boolean = false
+        private set
+    @Volatile var currentRepeatMode: RepeatMode = RepeatMode.OFF
+        private set
+    @Volatile var currentArtworkUri: Uri? = null
+        private set
+    @Volatile var currentDrawableResName: String? = null
+        private set
+    @Volatile var currentMediaId: String = "none"
+        private set
+    @Volatile var currentIsLive: Boolean = false
+        private set
+    @Volatile var currentCodecLabel: String = ""
+        private set
 
     private val _snapshot = MutableStateFlow(PlayerPlaybackSnapshot())
     val snapshot: StateFlow<PlayerPlaybackSnapshot> = _snapshot.asStateFlow()
 
     val playerOrNull: ExoPlayer? get() = exoPlayer
+
+    fun syncNotificationState(
+        isFavorite: Boolean? = null,
+        shuffleEnabled: Boolean? = null,
+        repeatMode: RepeatMode? = null
+    ) {
+        if (isFavorite != null) currentIsFavorite = isFavorite
+        if (shuffleEnabled != null) currentShuffleEnabled = shuffleEnabled
+        if (repeatMode != null) currentRepeatMode = repeatMode
+        onNotificationStateChanged?.invoke()
+    }
 
     companion object {
         @Volatile
@@ -135,7 +178,7 @@ class MxPlayerController(context: Context) {
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                     .setUsage(C.USAGE_MEDIA)
                     .build(),
                 true
@@ -246,16 +289,48 @@ class MxPlayerController(context: Context) {
         }
 
         val resolvedArtworkUri = resolveArtworkUri(item, src)
-        val artistLabel = item.artist?.takeIf { it.isNotBlank() } ?: item.folder
+        val artistBase = item.artist?.takeIf { it.isNotBlank() } ?: item.folder
+        val codecBadge = item.codec.uppercase().takeIf { it.isNotBlank() }.orEmpty()
+        val artistLabel = listOfNotNull(
+            artistBase.takeIf { it.isNotBlank() },
+            codecBadge.takeIf { it.isNotBlank() }
+        ).joinToString(" · ")
+
+        currentMediaId = item.id
+        currentTitle = item.title
+        currentSubtitle = artistLabel.ifBlank { item.folder }
+        currentAlbum = item.album?.takeIf { it.isNotBlank() } ?: item.folder
+        currentIsAudio = item.kind == MediaKind.AUDIO
+        currentIsFavorite = item.isFavorite
+        currentIsLive = item.isLiveStream
+        currentCodecLabel = codecBadge
+        currentArtworkUri = resolvedArtworkUri
+        currentDrawableResName = item.drawableResName
+
         val metadataBuilder = MediaMetadata.Builder()
             .setTitle(item.title)
             .setDisplayTitle(item.title)
             .setSubtitle(artistLabel)
             .setArtist(artistLabel)
-            .setAlbumTitle(item.album?.takeIf { it.isNotBlank() } ?: item.codec)
+            .setAlbumTitle(currentAlbum)
             .setMediaType(if (item.kind == MediaKind.AUDIO) MediaMetadata.MEDIA_TYPE_MUSIC else MediaMetadata.MEDIA_TYPE_VIDEO)
         if (resolvedArtworkUri != null) {
             metadataBuilder.setArtworkUri(resolvedArtworkUri)
+        }
+        // Provide embedded artwork bytes for bundled drawables / tracks without external URI so lock screen always renders rich art
+        if (resolvedArtworkUri == null || resolvedArtworkUri.scheme == "file" || resolvedArtworkUri.scheme == "content") {
+            val artBytes = runCatching {
+                NotificationArtworkHelper.getOrCreateArtworkJpeg(
+                    context = appContext,
+                    cacheKey = item.id,
+                    artworkUri = resolvedArtworkUri,
+                    drawableResName = item.drawableResName,
+                    isAudio = item.kind == MediaKind.AUDIO
+                )
+            }.getOrNull()
+            if (artBytes != null && artBytes.isNotEmpty()) {
+                metadataBuilder.setArtworkData(artBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+            }
         }
         val metadata = metadataBuilder.build()
 
@@ -289,6 +364,7 @@ class MxPlayerController(context: Context) {
             dspEngine.attachToSession(player.audioSessionId)
         }
         syncSnapshot()
+        onNotificationStateChanged?.invoke()
     }
 
     fun selectEmbeddedAudioTrack(groupIndex: Int, trackIndex: Int) {
