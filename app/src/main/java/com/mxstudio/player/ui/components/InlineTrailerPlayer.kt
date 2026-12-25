@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.ClosedCaptionDisabled
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -212,12 +214,25 @@ fun InlineTrailerPlayer(
         }
     }
 
-    LaunchedEffect(exoPlayer) {
-        while (exoPlayer != null) {
+    // Auto-fallback to embed if ExoPlayer stalls without rendering a frame within 6.5s
+    LaunchedEffect(exoPlayer, videoFrameReady, useEmbedFallback) {
+        if (exoPlayer != null && !useEmbedFallback && !videoFrameReady) {
+            delay(6_500L)
+            if (!videoFrameReady) {
+                onFallbackEmbed()
+            }
+        }
+    }
+
+    LaunchedEffect(exoPlayer, isPlaying) {
+        if (exoPlayer == null) return@LaunchedEffect
+        positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+        durationMs = exoPlayer.duration.coerceAtLeast(0L)
+        while (isPlaying) {
             positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             durationMs = exoPlayer.duration.coerceAtLeast(0L)
             isPlaying = exoPlayer.isPlaying
-            delay(250L)
+            delay(350L)
         }
     }
 
@@ -269,7 +284,7 @@ fun InlineTrailerPlayer(
     }
     var embedIndex by remember(safeYtId) { mutableIntStateOf(0) }
     var embedWebView by remember { mutableStateOf<WebView?>(null) }
-    var loadedEmbedKey by remember { mutableStateOf("") }
+    var loadedEmbedKey by remember(safeYtId) { mutableStateOf("") }
 
     val currentSource = embedSources.getOrNull(embedIndex)
 
@@ -329,10 +344,12 @@ fun InlineTrailerPlayer(
         }
     }
 
-    // Monitor embedded player for Error 152-4 / Sign-In / unavailable states and auto-rotate mirrors
+    // Monitor embedded player for Error 152-4 / Sign-In / unavailable states, auto-rotate mirrors,
+    // AND ALWAYS reveal the active mirror once ready (fixing hidden WebView bug on last YouTube mirror!)
     LaunchedEffect(embedWebView, useEmbedFallback, embedIndex) {
         val wv = embedWebView ?: return@LaunchedEffect
-        if (!useEmbedFallback || embedIndex >= embedSources.lastIndex) return@LaunchedEffect
+        if (!useEmbedFallback) return@LaunchedEffect
+        val isLastMirror = embedIndex >= embedSources.lastIndex
         val checkJs = """
             (function(){
               try {
@@ -358,8 +375,14 @@ fun InlineTrailerPlayer(
         """.trimIndent()
         var pendingTicks = 0
         repeat(8) {
-            delay(1100L)
+            delay(900L)
             if (!useEmbedFallback) return@LaunchedEffect
+            if (isLastMirror) {
+                // Always reveal the final YouTube embed quickly so user can see/interact instead of opaque poster
+                videoFrameReady = true
+                applyWebControls(wv, isMuted, subtitlesOn, true)
+                return@LaunchedEffect
+            }
             wv.evaluateJavascript(checkJs) { result ->
                 val clean = result?.trim('"').orEmpty()
                 if (clean == "PLAYING_OK") {
@@ -370,16 +393,20 @@ fun InlineTrailerPlayer(
                     advanceEmbedSource()
                 } else if (clean == "PENDING") {
                     pendingTicks += 1
-                    if (pendingTicks >= 5) advanceEmbedSource()
+                    if (pendingTicks >= 3) {
+                        advanceEmbedSource()
+                    }
                 }
             }
         }
+        // Safety net: never leave embed invisible behind poster after waiting
+        videoFrameReady = true
     }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(260.dp)
+            .aspectRatio(16f / 9f)
             .background(Color.Black)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -436,27 +463,20 @@ fun InlineTrailerPlayer(
                             webChromeClient = WebChromeClient()
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                    val urlStr = request?.url?.toString().orEmpty()
                                     val host = request?.url?.host?.lowercase(Locale.US).orEmpty()
                                     if (host.contains("accounts.google.") || host.contains("consent.youtube.")) {
                                         advanceEmbedSource()
                                         return true
                                     }
-                                    val allowed = host.endsWith("youtube.com") ||
-                                        host.endsWith("youtube-nocookie.com") ||
-                                        host.endsWith("ytimg.com") ||
-                                        host.endsWith("googlevideo.com") ||
-                                        host.endsWith("inv.nadeko.net") ||
-                                        host.endsWith("invidious.nerdvpn.de") ||
-                                        host.endsWith("yewtu.be") ||
-                                        host.endsWith("piped.video") ||
-                                        host.endsWith("piped.kavin.rocks") ||
-                                        host.endsWith("invidious.jing.rocks")
-                                    return !allowed && urlStr.isNotBlank()
+                                    val scheme = request?.url?.scheme?.lowercase(Locale.US).orEmpty()
+                                    return scheme != "https" && scheme != "http"
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     applyWebControls(view, isMuted, subtitlesOn, true)
+                                    if (embedIndex >= embedSources.lastIndex) {
+                                        videoFrameReady = true
+                                    }
                                 }
 
                                 override fun onReceivedError(
@@ -560,7 +580,7 @@ fun InlineTrailerPlayer(
             }
         }
 
-        // Minimal Top Controls only (no pre-play header metadata / mirror status overlays)
+        // Minimal Top Controls only (plus mirror switch button when embed fallback is active)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -578,14 +598,30 @@ fun InlineTrailerPlayer(
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
             }
-            IconButton(
-                onClick = onClose,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.45f))
-                    .testTag("inline_trailer_close")
-            ) {
-                Icon(Icons.Filled.Close, contentDescription = "Close trailer", tint = Color.White)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (useEmbedFallback && embedSources.size > 1) {
+                    IconButton(
+                        onClick = {
+                            videoFrameReady = false
+                            embedIndex = (embedIndex + 1) % embedSources.size
+                        },
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .testTag("inline_trailer_switch_mirror")
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Switch trailer mirror", tint = MxCyan)
+                    }
+                }
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .testTag("inline_trailer_close")
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close trailer", tint = Color.White)
+                }
             }
         }
 

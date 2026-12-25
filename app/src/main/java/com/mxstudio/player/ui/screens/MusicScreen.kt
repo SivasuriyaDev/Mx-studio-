@@ -119,10 +119,6 @@ fun MusicScreen(
         BackHandler { showHiddenDrawer = false }
     }
 
-    rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) onImportAudioUris(uris)
-    }
-
     val (filteredTracks, hiddenCount) = remember(
         uiState.persisted.libraryItems,
         uiState.persisted.hiddenAudioIds,

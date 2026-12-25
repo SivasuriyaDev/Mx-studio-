@@ -281,6 +281,16 @@ fun PlayerScreen(
         }
     }
 
+    // Auto-rotate to horizontal landscape as soon as video playback starts
+    LaunchedEffect(item.id, isAudio) {
+        val activity = context as? Activity ?: return@LaunchedEffect
+        if (!isAudio) {
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             val activity = context as? Activity
@@ -310,8 +320,12 @@ fun PlayerScreen(
         }
     }
 
-    // Auto-hide controls & sleep timer & A-B loop poll
-    LaunchedEffect(snapshot.isPlaying, controlsVisible, lockMode, sleepTimerEndMs, abPointA, abPointB) {
+    // Auto-hide controls & sleep timer & A-B loop poll (idle when paused to save battery & eliminate lag)
+    LaunchedEffect(snapshot.isPlaying, sleepTimerEndMs, abPointA, abPointB) {
+        if (!snapshot.isPlaying && sleepTimerEndMs <= 0L) {
+            controller.syncSnapshot()
+            return@LaunchedEffect
+        }
         while (true) {
             controller.syncSnapshot()
             val posSec = controller.snapshot.value.positionMs / 1000.0
@@ -324,7 +338,7 @@ fun PlayerScreen(
                 controller.setPlayWhenReady(false)
                 sleepTimerEndMs = 0L
             }
-            delay(250)
+            delay(if (snapshot.isPlaying) 300L else 1000L)
         }
     }
 

@@ -314,32 +314,29 @@ private fun Nav3dIconBadge(
 fun MxBottomBar(
     activeTab: ActiveTab,
     strings: TranslationStrings,
-    onSelect: (ActiveTab) -> Unit,
-    onOpenDsp: () -> Unit = {},
-    onQuickAdd: () -> Unit = {}
+    onSelect: (ActiveTab) -> Unit
 ) {
     val items = remember(strings) { buildNavMeta(strings) }
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
-        // Floating dark glass pill housing the 6 tabs
+        // Clean full-width floating dark glass pill housing the 6 main tabs
         Surface(
             color = MxSurfaceGlass,
             shape = RoundedCornerShape(22.dp),
             border = BorderStroke(1.dp, MxBorderStrong),
-            shadowElevation = 10.dp,
-            modifier = Modifier.weight(1f)
+            shadowElevation = 4.dp,
+            modifier = Modifier.fillMaxWidth()
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
             ) {
                 items.forEach { nav ->
                     val selected = activeTab == nav.tab
@@ -358,7 +355,7 @@ fun MxBottomBar(
                             .clip(RoundedCornerShape(16.dp))
                             .background(if (selected) activePillColor else Color.Transparent)
                             .clickable { onSelect(nav.tab) }
-                            .padding(horizontal = 1.dp, vertical = 4.dp)
+                            .padding(horizontal = 2.dp, vertical = 4.dp)
                             .testTag(nav.tag)
                     ) {
                         Nav3dIconBadge(nav = nav, selected = selected, compact = true)
@@ -366,8 +363,8 @@ fun MxBottomBar(
                         Text(
                             text = nav.label,
                             color = if (selected) activeTextColor else MxTextSecondary,
-                            fontSize = 9.sp,
-                            lineHeight = 10.sp,
+                            fontSize = 10.sp,
+                            lineHeight = 11.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false,
@@ -375,48 +372,6 @@ fun MxBottomBar(
                         )
                     }
                 }
-            }
-        }
-
-        // DSP Studio square floating button
-        Surface(
-            color = MxSurface1,
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, MxBorderStrong),
-            shadowElevation = 8.dp,
-            modifier = Modifier
-                .size(50.dp)
-                .clickable(onClick = onOpenDsp)
-                .testTag("dock_dsp_button")
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Filled.Tune,
-                    contentDescription = "Open Audio DSP Studio",
-                    tint = MxTextPrimary,
-                    modifier = Modifier.size(21.dp)
-                )
-            }
-        }
-
-        // Amber Quick Add (+) square floating button
-        Surface(
-            color = MxAmberLight,
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, Color(0xFFFFE58F).copy(alpha = 0.7f)),
-            shadowElevation = 8.dp,
-            modifier = Modifier
-                .size(50.dp)
-                .clickable(onClick = onQuickAdd)
-                .testTag("dock_add_button")
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Filled.Add,
-                    contentDescription = "Quick add media",
-                    tint = Color(0xFF0A0C10),
-                    modifier = Modifier.size(24.dp)
-                )
             }
         }
     }

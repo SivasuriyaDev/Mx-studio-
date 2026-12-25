@@ -13,7 +13,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
@@ -29,7 +28,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -56,7 +54,6 @@ import com.mxstudio.player.ui.MainViewModel
 import com.mxstudio.player.ui.components.MiniPlayerBar
 import com.mxstudio.player.ui.components.MxBottomBar
 import com.mxstudio.player.ui.components.MxNavigationRail
-import com.mxstudio.player.ui.components.QuickAddActionDialog
 import com.mxstudio.player.ui.components.StreamUrlDialog
 import com.mxstudio.player.ui.components.TorrentBufferingDialog
 import com.mxstudio.player.ui.components.YouTubeTrailerDialog
@@ -154,19 +151,13 @@ private fun MxStudioRoot(
 
     val hostContext = LocalContext.current
     var askedNotifPermission by remember { mutableStateOf(false) }
-    var showQuickAddDialog by remember { mutableStateOf(false) }
-    var showQuickCreatePlaylistDialog by remember { mutableStateOf(false) }
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
-    val quickSafTreeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) viewModel.connectAndScanSafFolder(uri)
-    }
-    val quickDocPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) viewModel.importPickedMediaUris(uris)
-    }
-    val quickPhotoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
-        if (uris.isNotEmpty()) viewModel.importPickedMediaUris(uris)
+    val startupSafTreeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            viewModel.connectAndScanSafFolder(uri)
+        }
     }
 
     LaunchedEffect(uiState.activePlayerRequest?.item?.id) {
@@ -227,9 +218,7 @@ private fun MxStudioRoot(
                             onSelect = { tab ->
                                 if (uiState.selectedMovie != null) viewModel.closeMovieDetail()
                                 viewModel.selectTab(tab)
-                            },
-                            onOpenDsp = { viewModel.setShowAudioStudio(true) },
-                            onQuickAdd = { showQuickAddDialog = true }
+                            }
                         )
                     }
                 }
@@ -459,55 +448,33 @@ private fun MxStudioRoot(
             )
         }
 
-        // Dock Quick Add Action Dialog
-        if (showQuickAddDialog) {
-            QuickAddActionDialog(
-                onDismiss = { showQuickAddDialog = false },
-                onScanFolder = { quickSafTreeLauncher.launch(null) },
-                onOpenFile = { quickDocPickerLauncher.launch(arrayOf("video/*", "audio/*")) },
-                onPickGallery = {
-                    quickPhotoPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                    )
-                },
-                onOpenStreamUrl = { viewModel.setShowStreamUrlDialog(true) },
-                onCreatePlaylist = { showQuickCreatePlaylistDialog = true }
-            )
-        }
-
-        // Quick Create Playlist Dialog
-        if (showQuickCreatePlaylistDialog) {
-            var newPlaylistName by remember { mutableStateOf("") }
+        // First-launch Storage Access & Auto-Scan Prompt (Android persistent SAF folder permission)
+        if (uiState.showStoragePermissionPrompt && uiState.activePlayerRequest == null) {
             AlertDialog(
-                onDismissRequest = { showQuickCreatePlaylistDialog = false },
+                onDismissRequest = viewModel::dismissStoragePermissionPrompt,
                 containerColor = MxSurface1,
-                title = { Text("Create Playlist", color = MxTextPrimary) },
+                title = { Text("Grant Storage Access", color = MxTextPrimary) },
                 text = {
-                    OutlinedTextField(
-                        value = newPlaylistName,
-                        onValueChange = { newPlaylistName = it },
-                        label = { Text("Playlist Name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                    Text(
+                        text = "Allow MX Studio to access your media folder once so it can automatically scan and organize your videos, music, and subtitles every time you open the app.",
+                        color = MxTextSecondary
                     )
                 },
                 confirmButton = {
                     Button(
                         onClick = {
-                            if (newPlaylistName.isNotBlank()) {
-                                viewModel.createPlaylist(newPlaylistName.trim(), emptyList())
-                                showQuickCreatePlaylistDialog = false
-                            }
+                            viewModel.dismissStoragePermissionPrompt()
+                            startupSafTreeLauncher.launch(null)
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MxAmberLight,
                             contentColor = MxCanvas
                         )
-                    ) { Text("Create") }
+                    ) { Text("Allow & Scan") }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showQuickCreatePlaylistDialog = false }) {
-                        Text("Cancel", color = MxTextSecondary)
+                    TextButton(onClick = viewModel::dismissStoragePermissionPrompt) {
+                        Text("Not Now", color = MxTextSecondary)
                     }
                 }
             )

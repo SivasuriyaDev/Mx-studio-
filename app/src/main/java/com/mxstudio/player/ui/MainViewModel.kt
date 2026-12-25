@@ -63,8 +63,10 @@ import com.mxstudio.player.player.TorrentPhase
 import com.mxstudio.player.player.TorrentStreamEngine
 import com.mxstudio.player.player.TorrentStreamState
 import com.mxstudio.player.service.MediaPlaybackService
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -72,6 +74,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -136,6 +139,7 @@ data class MxUiState(
     val mirrorsRefreshing: Boolean = false,
     val scraperConfig: ScraperConfigPayload = ScraperConfigPayload(),
     // Feedback & External Intents
+    val showStoragePermissionPrompt: Boolean = false,
     val torrentState: TorrentStreamState = TorrentStreamState(),
     val pendingExternalUri: String? = null,
     val toastMessage: String? = null
@@ -159,13 +163,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var storedPinHash: String = ""
     private var progressTickJob: Job? = null
-    private var trailerPrefetchJob: Job? = null
+    private var trailerPrefetchDeferred: Deferred<YouTubeStreamResult?>? = null
     private var prefetchedTrailerYtId: String? = null
     private var prefetchedTrailerStream: YouTubeStreamResult? = null
     private var lastLaunchedTrailer: MovieTrailerItem? = null
     private var mediaControllerFuture: ListenableFuture<MediaController>? = null
     private val torrentEngine = TorrentStreamEngine.getInstance(appContext)
     private var torrentObserverJob: Job? = null
+    private var saveStateJob: Job? = null
+    private val promptPrefs by lazy { appContext.getSharedPreferences("mx_ui_prompts_v1", Context.MODE_PRIVATE) }
 
     private val _uiState = MutableStateFlow(MxUiState())
     val uiState: StateFlow<MxUiState> = _uiState.asStateFlow()
@@ -180,6 +186,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         storedPinHash = pinHash
         val lockout = VaultSecurity.readLockoutState(appContext)
 
+        val promptDismissed = promptPrefs.getBoolean("storage_prompt_dismissed", false)
+        val shouldPromptStorage = loaded.connectedTreeUri.isNullOrBlank() && !promptDismissed
+
         _uiState.value = MxUiState(
             persisted = loaded,
             isDefaultVaultPin = isDefPin,
@@ -188,7 +197,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             healthRecords = ConnectivityRepository.getHealthRecordsSnapshot(),
             connectivityLogs = ConnectivityRepository.getLogs(),
             mirrorsStatus = MoviesRepository.getMirrorsStatus(appContext),
-            scraperConfig = MoviesRepository.getScraperConfig(appContext)
+            scraperConfig = MoviesRepository.getScraperConfig(appContext),
+            showStoragePermissionPrompt = shouldPromptStorage
         )
 
         bindPlayerNotificationCallbacks()
@@ -200,6 +210,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         playerController.applyDsp(loaded.dspState, 100)
         ensureMediaSessionConnected()
         startProgressTicker()
+        if (!loaded.connectedTreeUri.isNullOrBlank()) {
+            // Auto-scan persisted storage folder silently in background on startup
+            scanConnectedSafFolder(Uri.parse(loaded.connectedTreeUri), silent = true)
+        }
         loadLiveTv(forceRefresh = false)
         loadMoviesHome(forceRefresh = false)
     }
@@ -228,22 +242,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun startProgressTicker() {
         progressTickJob?.cancel()
         progressTickJob = viewModelScope.launch {
-            var tickCount = 0
+            var lastSavedItemId: String? = null
+            var lastSavedPosSec = -1.0
             while (true) {
-                delay(1000L)
-                tickCount++
+                delay(1500L)
+                val req = _uiState.value.activePlayerRequest ?: continue
                 playerController.syncSnapshot()
                 val snap = playerController.snapshot.value
-                val req = _uiState.value.activePlayerRequest
-                if (req != null && snap.positionMs > 1500L && !req.item.isLiveStream) {
+                if (!snap.isPlaying && snap.positionMs <= 1500L) continue
+                if (snap.positionMs > 1500L && !req.item.isLiveStream) {
                     val posSec = snap.positionMs / 1000.0
+                    // Skip state mutation unless position changed meaningfully (>= 4s or track switched)
+                    if (req.item.id == lastSavedItemId && kotlin.math.abs(posSec - lastSavedPosSec) < 4.0) {
+                        continue
+                    }
+                    lastSavedItemId = req.item.id
+                    lastSavedPosSec = posSec
                     val durSec = (snap.durationMs / 1000.0).toInt().takeIf { it > 0 } ?: req.item.durationSec
                     val clamped = LibraryStateUtils.clampResumePosition(posSec, durSec)
                     if (req.item.id.startsWith("movie-")) {
                         val movieId = req.movieMeta?.id ?: req.item.id.removePrefix("movie-").substringBefore("-ep-")
                         val meta = req.movieMeta
                         val pct = LibraryStateUtils.computeResumePercent(clamped, durSec)
-                        updatePersisted(saveNow = tickCount % 4 == 0) { st ->
+                        updatePersisted(saveNow = true) { st ->
                             val nextProgress = st.movieProgressMap.toMutableMap()
                             nextProgress[movieId] = MovieProgressRecord(
                                 movieId = movieId,
@@ -259,7 +280,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             st.copy(movieProgressMap = nextProgress)
                         }
                     } else if (!req.item.id.startsWith("trailer-") && !req.item.id.startsWith("stream-")) {
-                        updatePersisted(saveNow = tickCount % 4 == 0) { st ->
+                        updatePersisted(saveNow = true) { st ->
                             st.copy(
                                 lastVideoId = if (req.item.kind == MediaKind.VIDEO) req.item.id else st.lastVideoId,
                                 lastAudioId = if (req.item.kind == MediaKind.AUDIO) req.item.id else st.lastAudioId,
@@ -280,11 +301,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun scheduleSaveState(snapshot: PersistedAppState) {
+        saveStateJob?.cancel()
+        saveStateJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(350L)
+            persistence.saveState(snapshot)
+        }
+    }
+
     private fun updatePersisted(saveNow: Boolean = true, transform: (PersistedAppState) -> PersistedAppState) {
+        var latest: PersistedAppState? = null
         _uiState.update { cur ->
             val next = transform(cur.persisted)
-            if (saveNow) persistence.saveState(next)
+            latest = next
             cur.copy(persisted = next)
+        }
+        if (saveNow) {
+            latest?.let { scheduleSaveState(it) }
         }
     }
 
@@ -718,6 +751,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ==================== LIBRARY, SAF & FOLDERS ====================
 
+    fun dismissStoragePermissionPrompt() {
+        promptPrefs.edit().putBoolean("storage_prompt_dismissed", true).apply()
+        _uiState.update { it.copy(showStoragePermissionPrompt = false) }
+    }
+
     fun connectAndScanSafFolder(treeUri: Uri) {
         runCatching {
             appContext.contentResolver.takePersistableUriPermission(
@@ -725,8 +763,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
         }
+        promptPrefs.edit().putBoolean("storage_prompt_dismissed", true).apply()
+        _uiState.update { it.copy(showStoragePermissionPrompt = false) }
         updatePersisted { it.copy(connectedTreeUri = treeUri.toString()) }
-        scanConnectedSafFolder(treeUri)
+        scanConnectedSafFolder(treeUri, silent = false)
     }
 
     fun rescanConnectedFolder() {
@@ -735,20 +775,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showToast("Connect a folder first")
             return
         }
-        scanConnectedSafFolder(Uri.parse(raw))
+        scanConnectedSafFolder(Uri.parse(raw), silent = false)
     }
 
-    private fun scanConnectedSafFolder(treeUri: Uri) {
+    private fun scanConnectedSafFolder(treeUri: Uri, silent: Boolean = false) {
         viewModelScope.launch {
-            _uiState.update { it.copy(scanningStorage = true, scanStatusText = "Scanning folders & media metadata...") }
+            if (!silent) {
+                _uiState.update { it.copy(scanningStorage = true, scanStatusText = "Scanning folders & media metadata...") }
+            }
             val scanned = SafMediaScanner.scanFolderTree(appContext, treeUri)
             if (scanned.isNotEmpty()) {
+                val before = _uiState.value.persisted.libraryItems.size
                 mergeImportedItems(scanned)
-                showToast("Indexed ${scanned.size} media files from storage")
-            } else {
+                val addedCount = (_uiState.value.persisted.libraryItems.size - before).coerceAtLeast(0)
+                if (!silent) {
+                    showToast("Indexed ${scanned.size} media files from storage")
+                } else if (addedCount > 0) {
+                    showToast("Auto-scanned $addedCount new media file(s)")
+                }
+            } else if (!silent) {
                 showToast("No video or audio files found in selected folder")
             }
-            _uiState.update { it.copy(scanningStorage = false, scanStatusText = null) }
+            if (!silent) {
+                _uiState.update { it.copy(scanningStorage = false, scanStatusText = null) }
+            }
         }
     }
 
@@ -1129,7 +1179,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openMovieDetail(movie: MovieCatalogItem) {
-        trailerPrefetchJob?.cancel()
+        trailerPrefetchDeferred?.cancel()
+        trailerPrefetchDeferred = null
         prefetchedTrailerYtId = null
         prefetchedTrailerStream = null
         _uiState.update {
@@ -1152,16 +1203,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val trailersDeferred = viewModelScope.launch {
                 val trailers = MoviesRepository.getTrailers(movie.name, movie.releaseYear, movie.isSeries)
                 _uiState.update { it.copy(movieTrailers = trailers) }
-                // Silently pre-extract top trailer stream in background before user taps play
+                // Silently pre-extract top trailer stream in background and share the Deferred on tap
                 trailers.firstOrNull()?.let { topTrailer ->
-                    trailerPrefetchJob?.cancel()
-                    trailerPrefetchJob = viewModelScope.launch {
+                    trailerPrefetchDeferred?.cancel()
+                    prefetchedTrailerYtId = topTrailer.ytId
+                    val deferred = viewModelScope.async {
                         val pre = StreamExtractor.extractYouTubeTrailerStreamDetailed(topTrailer.ytId)
                         if (pre != null && _uiState.value.selectedMovie?.id == movie.id) {
-                            prefetchedTrailerYtId = topTrailer.ytId
                             prefetchedTrailerStream = pre
                         }
+                        pre
                     }
+                    trailerPrefetchDeferred = deferred
                 }
             }
             if (movie.isSeries) {
@@ -1175,7 +1228,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeMovieDetail() {
-        trailerPrefetchJob?.cancel()
+        trailerPrefetchDeferred?.cancel()
+        trailerPrefetchDeferred = null
         _uiState.update {
             it.copy(
                 selectedMovie = null,
@@ -1205,7 +1259,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return@launch
             }
-            // Prepare stream silently in background while keeping poster backdrop clean (no pre-play overlays)
             _uiState.update {
                 it.copy(
                     inlineTrailer = trailer,
@@ -1214,7 +1267,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     inlineTrailerUseEmbedFallback = false
                 )
             }
-            val extracted = StreamExtractor.extractYouTubeTrailerStreamDetailed(trailer.ytId)
+            // Reuse in-flight prefetch if user taps Play before background extraction finishes
+            val inFlight = trailerPrefetchDeferred?.takeIf {
+                prefetchedTrailerYtId == trailer.ytId && it.isActive
+            }
+            val extracted = withTimeoutOrNull(6_000L) {
+                if (inFlight != null) inFlight.await()
+                else StreamExtractor.extractYouTubeTrailerStreamDetailed(trailer.ytId)
+            }
             val stillSameTrailer = _uiState.value.inlineTrailer?.id == trailer.id
             if (!stillSameTrailer) return@launch
             if (extracted != null) {
@@ -1737,6 +1797,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         progressTickJob?.cancel()
         torrentObserverJob?.cancel()
+        saveStateJob?.cancel()
         persistence.saveState(_uiState.value.persisted)
         playerController.onSkipNextRequested = null
         playerController.onSkipPreviousRequested = null

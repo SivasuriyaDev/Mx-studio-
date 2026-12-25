@@ -193,21 +193,30 @@ fun FoldersScreen(
         BackHandler { onSelectPlaylist(null) }
     }
 
-    val videoCount = remember(uiState.publicItems) {
-        uiState.publicItems.count { it.kind == MediaKind.VIDEO }
+    val publicItems = remember(uiState.persisted.libraryItems) {
+        uiState.persisted.libraryItems.filter { !it.isPrivate }
     }
-    val inProgressItems = remember(uiState.publicItems, uiState.continueWatching) {
-        val merged = (uiState.continueWatching + uiState.publicItems.filter { it.resumeSec > 1.0 })
-            .distinctBy { it.id }
-        merged
+    val folders = remember(publicItems) {
+        LibraryStateUtils.groupMediaByFolder(publicItems)
     }
-    val unwatchedItems = remember(uiState.publicItems) {
-        uiState.publicItems.filter { it.resumeSec <= 1.0 }
+    val continueWatching = remember(uiState.persisted.libraryItems) {
+        LibraryStateUtils.getContinueWatching(uiState.persisted.libraryItems, 8)
     }
 
-    val folderGroups = remember(uiState.folders, searchQuery, sortField, sortAsc) {
+    val videoCount = remember(publicItems) {
+        publicItems.count { it.kind == MediaKind.VIDEO }
+    }
+    val inProgressItems = remember(publicItems, continueWatching) {
+        (continueWatching + publicItems.filter { it.resumeSec > 1.0 })
+            .distinctBy { it.id }
+    }
+    val unwatchedItems = remember(publicItems) {
+        publicItems.filter { it.resumeSec <= 1.0 }
+    }
+
+    val folderGroups = remember(folders, searchQuery, sortField, sortAsc) {
         val q = searchQuery.trim().lowercase()
-        val filtered = if (q.isEmpty()) uiState.folders else uiState.folders.filter { fg ->
+        val filtered = if (q.isEmpty()) folders else folders.filter { fg ->
             fg.name.lowercase().contains(q) || fg.items.any { it.title.lowercase().contains(q) }
         }
         when (sortField) {
@@ -218,14 +227,14 @@ fun FoldersScreen(
         }
     }
 
-    val activeDetailItems = remember(selectedFolder, selectedPlaylist, uiState.publicItems, inProgressItems, unwatchedItems, searchQuery, sortField, sortAsc, filterMode) {
+    val activeDetailItems = remember(selectedFolder, selectedPlaylist, publicItems, inProgressItems, unwatchedItems, searchQuery, sortField, sortAsc, filterMode) {
         val base = when {
-            selectedFolder != null -> uiState.publicItems.filter { it.folder == selectedFolder }
+            selectedFolder != null -> publicItems.filter { it.folder == selectedFolder }
             selectedPlaylist != null -> {
-                val map = uiState.publicItems.associateBy { it.id }
+                val map = publicItems.associateBy { it.id }
                 selectedPlaylist.itemIds.mapNotNull { map[it] }
             }
-            filterMode == LibraryFilterMode.ALL_VIDEOS -> uiState.publicItems.filter { it.kind == MediaKind.VIDEO }
+            filterMode == LibraryFilterMode.ALL_VIDEOS -> publicItems.filter { it.kind == MediaKind.VIDEO }
             filterMode == LibraryFilterMode.IN_PROGRESS -> inProgressItems
             filterMode == LibraryFilterMode.UNWATCHED -> unwatchedItems
             else -> emptyList()
@@ -253,18 +262,17 @@ fun FoldersScreen(
             fallbackToFirst = true
         )
     }
-    val heroItem = remember(uiState.continueWatching, lastVideoItem, uiState.publicItems) {
-        uiState.continueWatching.firstOrNull()
+    val heroItem = remember(continueWatching, lastVideoItem, publicItems) {
+        continueWatching.firstOrNull()
             ?: lastVideoItem
-            ?: uiState.publicItems.firstOrNull()
+            ?: publicItems.firstOrNull()
     }
-    val upNextItems = remember(heroItem, uiState.continueWatching, uiState.publicItems) {
+    val upNextItems = remember(heroItem, continueWatching, publicItems) {
         val heroId = heroItem?.id
-        val queued = (uiState.continueWatching.filter { it.id != heroId } +
-            uiState.publicItems.filter { it.id != heroId && it.kind == MediaKind.VIDEO })
+        (continueWatching.filter { it.id != heroId } +
+            publicItems.filter { it.id != heroId && it.kind == MediaKind.VIDEO })
             .distinctBy { it.id }
             .take(3)
-        queued
     }
 
     Box(

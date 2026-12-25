@@ -119,15 +119,8 @@ fun YouTubeTrailerDialog(
                         advanceMirror()
                         return true
                     }
-                    val allowed = host.endsWith("youtube.com") ||
-                        host.endsWith("youtube-nocookie.com") ||
-                        host.endsWith("ytimg.com") ||
-                        host.endsWith("googlevideo.com") ||
-                        host.endsWith("inv.nadeko.net") ||
-                        host.endsWith("invidious.nerdvpn.de") ||
-                        host.endsWith("yewtu.be") ||
-                        host.endsWith("piped.video")
-                    return !allowed
+                    val scheme = request?.url?.scheme?.lowercase(Locale.US).orEmpty()
+                    return scheme != "https" && scheme != "http"
                 }
 
                 override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
