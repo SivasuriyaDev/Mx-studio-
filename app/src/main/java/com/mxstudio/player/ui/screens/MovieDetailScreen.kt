@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -104,7 +105,8 @@ fun MovieDetailScreen(
     onFallbackTrailerEmbed: () -> Unit,
     onSelectEpisode: (SeriesEpisodeOption) -> Unit,
     onFindEpisodeLinks: (SeriesEpisodeOption) -> Unit = onSelectEpisode,
-    onCancelDownload: (String) -> Unit = {}
+    onCancelDownload: (String) -> Unit = {},
+    onOpenMovie: (MovieCatalogItem) -> Unit = {}
 ) {
     BackHandler {
         if (uiState.inlineTrailer != null) {
@@ -114,10 +116,16 @@ fun MovieDetailScreen(
         }
     }
 
+    val listState = rememberLazyListState()
     var qualityFilter by remember { mutableStateOf("All") }
     var tamilOnlyFilter by remember { mutableStateOf(false) }
     var selectedSeason by remember(movie.id) {
         mutableIntStateOf(uiState.movieSeasons.firstOrNull() ?: 1)
+    }
+    LaunchedEffect(movie.id) {
+        qualityFilter = "All"
+        tamilOnlyFilter = false
+        listState.scrollToItem(0)
     }
     LaunchedEffect(uiState.movieSeasons) {
         if (uiState.movieSeasons.isNotEmpty() && selectedSeason !in uiState.movieSeasons) {
@@ -174,7 +182,8 @@ fun MovieDetailScreen(
             .background(MxCanvas)
     ) {
         LazyColumn(
-            contentPadding = PaddingValues(bottom = 36.dp),
+            state = listState,
+            contentPadding = PaddingValues(bottom = 44.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.fillMaxSize()
         ) {
@@ -1144,6 +1153,250 @@ fun MovieDetailScreen(
                     }
                 }
             }
+
+            if (uiState.movieFranchiseItems.isNotEmpty()) {
+                item(key = "franchise_section") {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Parts & Collection",
+                                    color = MxTextPrimary,
+                                    fontFamily = OutfitFontFamily,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Sequels, prequels & other parts",
+                                    color = MxTextMuted,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            Surface(
+                                color = MxAmber.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, MxAmber.copy(alpha = 0.4f))
+                            ) {
+                                Text(
+                                    text = "${uiState.movieFranchiseItems.size} ${if (uiState.movieFranchiseItems.size == 1) "Part" else "Parts"}",
+                                    color = MxAmberLight,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(uiState.movieFranchiseItems, key = { "fr_${it.id}" }) { item ->
+                                RelatedMovieCard(
+                                    item = item,
+                                    highlightLabel = "Part",
+                                    onClick = { onOpenMovie(item) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (uiState.movieRelatedByGenre.isNotEmpty()) {
+                item(key = "related_genre_section") {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "More Like This",
+                                    color = MxTextPrimary,
+                                    fontFamily = OutfitFontFamily,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${uiState.movieRelatedByGenre.size} titles",
+                                    color = MxTextMuted,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                            if (uiState.movieRelatedGenres.isNotEmpty()) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                                ) {
+                                    uiState.movieRelatedGenres.forEach { genre ->
+                                        Surface(
+                                            color = MxCyan.copy(alpha = 0.12f),
+                                            shape = RoundedCornerShape(999.dp),
+                                            border = BorderStroke(1.dp, MxCyan.copy(alpha = 0.35f))
+                                        ) {
+                                            Text(
+                                                text = genre,
+                                                color = MxCyan,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(uiState.movieRelatedByGenre, key = { "rg_${it.id}" }) { item ->
+                                RelatedMovieCard(
+                                    item = item,
+                                    highlightLabel = null,
+                                    onClick = { onOpenMovie(item) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RelatedMovieCard(
+    item: MovieCatalogItem,
+    highlightLabel: String?,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(108.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .testTag("related_movie_${item.id}")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MxSurface2)
+                .border(
+                    width = 1.dp,
+                    color = if (highlightLabel != null) MxAmber.copy(alpha = 0.45f) else MxBorder,
+                    shape = RoundedCornerShape(12.dp)
+                )
+        ) {
+            if (!item.posterUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = item.posterUrl,
+                    contentDescription = item.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.Movie,
+                    contentDescription = item.name,
+                    tint = MxTextMuted,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .align(Alignment.Center)
+                )
+            }
+            if (highlightLabel != null) {
+                Surface(
+                    color = MxAmber,
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                ) {
+                    Text(
+                        text = highlightLabel.uppercase(),
+                        color = MxSlateDark,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                    )
+                }
+            } else if (!item.imdbRating.isNullOrBlank() && item.imdbRating != "0" && item.imdbRating != "0.0") {
+                Surface(
+                    color = MxCanvas.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Star,
+                            contentDescription = null,
+                            tint = MxAmber,
+                            modifier = Modifier.size(10.dp)
+                        )
+                        Text(
+                            text = item.imdbRating,
+                            color = MxTextPrimary,
+                            fontSize = 9.sp,
+                            fontFamily = JetBrainsMonoFamily
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = item.name,
+            color = MxTextPrimary,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            lineHeight = 14.sp
+        )
+        val subText = listOfNotNull(
+            item.releaseYear?.takeIf { it.isNotBlank() },
+            item.genres.firstOrNull()?.takeIf { highlightLabel == null }
+                ?: if (item.isSeries) "Series" else null
+        ).joinToString(" · ")
+        if (subText.isNotEmpty()) {
+            Text(
+                text = subText,
+                color = MxTextMuted,
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

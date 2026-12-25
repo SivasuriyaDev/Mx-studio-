@@ -73,6 +73,12 @@ data class MovieCategorySection(
     val isContinueWatching: Boolean = false
 )
 
+data class RelatedMoviesResult(
+    val franchise: List<MovieCatalogItem> = emptyList(),
+    val byGenre: List<MovieCatalogItem> = emptyList(),
+    val matchedGenres: List<String> = emptyList()
+)
+
 data class DatabaseStats(
     val total: Int = 0,
     val tamilMovies: Int = 0,

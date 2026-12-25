@@ -425,7 +425,8 @@ private fun MxStudioRoot(
                                         onFallbackTrailerEmbed = viewModel::fallbackInlineTrailerToEmbed,
                                         onSelectEpisode = { ep -> viewModel.loadAndPlayEpisode(selMovie, ep, autoPlay = true) },
                                         onFindEpisodeLinks = { ep -> viewModel.loadAndPlayEpisode(selMovie, ep, autoPlay = false) },
-                                        onCancelDownload = viewModel::cancelMovieDownload
+                                        onCancelDownload = viewModel::cancelMovieDownload,
+                                        onOpenMovie = viewModel::openMovieDetail
                                     )
                                 } else {
                                     MoviesScreen(

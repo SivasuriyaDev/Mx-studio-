@@ -1134,7 +1134,9 @@ object StreamExtractor {
                 val txt = el.text().replace(Regex("\\s+"), " ").trim().lowercase(Locale.US)
                 val cls = "${el.attr("class")} ${el.attr("id")} ${el.attr("aria-label")}".lowercase(Locale.US)
                 if (txt in setOf("copy", "qr", "close", "login", "back to home", "home") ||
-                    "t.me/" in lower || "facebook." in lower || "twitter." in lower || "instagram." in lower
+                    "t.me/" in lower || "facebook." in lower || "twitter." in lower || "instagram." in lower ||
+                    "adsterra" in lower || "popads" in lower || "propellerads" in lower || "onclickalgo" in lower ||
+                    "doubleclick" in lower || "googlesyndication" in lower || "exoclick" in lower || "shorte.st" in lower
                 ) continue
 
                 var score = 0
@@ -1156,8 +1158,18 @@ object StreamExtractor {
                     txt.contains("click here") || txt == "download" || txt.startsWith("download ") ||
                     "/download/" in lower || "/downloads/" in lower || "/file/" in lower ||
                     (("moviesda" in baseUrl.lowercase(Locale.US) || "isaidub" in baseUrl.lowercase(Locale.US) || "kuttymovies" in baseUrl.lowercase(Locale.US)) &&
-                        (txt.contains("1080p") || txt.contains("720p") || txt.contains("480p") || txt.contains("hd") || txt.contains("mp4") || txt.contains("original")))
+                        (txt.contains("1080p") || txt.contains("full hd") || txt.contains("fhd") || txt.contains("720p") || txt.contains("480p") || txt.contains("hd") || txt.contains("mp4") || txt.contains("original")))
                 ) score += 440
+                if (score >= 420) {
+                    val qualityText = "$txt $lower"
+                    when {
+                        "1080p" in qualityText || "1920x1080" in qualityText || "full hd" in qualityText || "fullhd" in qualityText || "fhd" in qualityText -> score += 220
+                        "2160p" in qualityText || "4k" in qualityText || "uhd" in qualityText -> score += 180
+                        "720p" in qualityText || "1280x720" in qualityText -> score += 80
+                        "480p" in qualityText -> score -= 60
+                        "360p" in qualityText -> score -= 120
+                    }
+                }
                 if (score >= 420 && score > bestScore) {
                     bestScore = score
                     bestUrl = abs
@@ -1246,6 +1258,18 @@ object StreamExtractor {
     }
 
     private fun unwrapRedirectUrlParams(rawUrl: String): String? {
+        fun tryExtractUrl(candidate: String): String? {
+            var v = candidate.trim()
+            repeat(2) {
+                if ((v.startsWith("http://") || v.startsWith("https://")) && ConnectivityRepository.isPublicHttpUrl(v)) {
+                    return v.replace(" ", "%20")
+                }
+                val decodedOnce = runCatching { URLDecoder.decode(v, "UTF-8").trim() }.getOrDefault(v)
+                if (decodedOnce == v) return tryDecodeBase64Url(v)
+                v = decodedOnce
+            }
+            return tryDecodeBase64Url(v)
+        }
         runCatching {
             val uri = URI.create(rawUrl.trim().replace(" ", "%20"))
             val query = uri.rawQuery
@@ -1262,10 +1286,20 @@ object StreamExtractor {
                 }
                 for (key in keys) {
                     val v = map[key] ?: continue
-                    if ((v.startsWith("http://") || v.startsWith("https://")) && ConnectivityRepository.isPublicHttpUrl(v)) {
-                        return v.replace(" ", "%20")
+                    tryExtractUrl(v)?.let { return it }
+                }
+            }
+            val frag = uri.rawFragment?.trim().orEmpty()
+            if (frag.isNotEmpty()) {
+                if (frag.contains('=')) {
+                    for (pair in frag.split('&')) {
+                        val eq = pair.indexOf('=')
+                        if (eq > 0) {
+                            tryExtractUrl(pair.substring(eq + 1))?.let { return it }
+                        }
                     }
-                    tryDecodeBase64Url(v)?.let { return it }
+                } else {
+                    tryExtractUrl(frag)?.let { return it }
                 }
             }
         }

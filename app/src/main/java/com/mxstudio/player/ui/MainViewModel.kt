@@ -121,6 +121,9 @@ data class MxUiState(
     val movieSeasonDetails: List<SeriesSeasonInfo> = emptyList(),
     val movieEpisodes: List<SeriesEpisodeOption> = emptyList(),
     val movieStreams: List<MovieStreamOption> = emptyList(),
+    val movieFranchiseItems: List<MovieCatalogItem> = emptyList(),
+    val movieRelatedByGenre: List<MovieCatalogItem> = emptyList(),
+    val movieRelatedGenres: List<String> = emptyList(),
     val movieDetailLoading: Boolean = false,
     val resolvingStreamId: String? = null,
     val selectedEpisodeId: String? = null,
@@ -1255,6 +1258,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 movieSeasonDetails = emptyList(),
                 movieEpisodes = emptyList(),
                 movieStreams = emptyList(),
+                movieFranchiseItems = emptyList(),
+                movieRelatedByGenre = emptyList(),
+                movieRelatedGenres = emptyList(),
                 selectedEpisodeId = null,
                 episodeStreamsLoading = false,
                 inlineTrailer = null,
@@ -1263,6 +1269,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 inlineTrailerUseEmbedFallback = false,
                 movieDetailLoading = true
             )
+        }
+        viewModelScope.launch {
+            val related = MoviesRepository.getRelatedMovies(appContext, movie)
+            _uiState.update { state ->
+                if (state.selectedMovie?.id == movie.id) {
+                    state.copy(
+                        movieFranchiseItems = related.franchise,
+                        movieRelatedByGenre = related.byGenre,
+                        movieRelatedGenres = related.matchedGenres
+                    )
+                } else state
+            }
         }
         viewModelScope.launch {
             val trailersDeferred = viewModelScope.launch {
@@ -1331,6 +1349,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 selectedMovie = null,
                 movieSeasonDetails = emptyList(),
+                movieFranchiseItems = emptyList(),
+                movieRelatedByGenre = emptyList(),
+                movieRelatedGenres = emptyList(),
                 selectedEpisodeId = null,
                 episodeStreamsLoading = false,
                 inlineTrailer = null,
