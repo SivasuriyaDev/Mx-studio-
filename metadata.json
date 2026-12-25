@@ -1,0 +1,6 @@
+{
+  "name": "MX Studio",
+  "description": "Native Android Cinema Studio & Media3 ExoPlayer app with gesture controls, 10-band Audio DSP, SAF storage scanning, Live TV, Tamil Movies OTT catalog, Private Vault, and DoH/DoT DNS diagnostics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
