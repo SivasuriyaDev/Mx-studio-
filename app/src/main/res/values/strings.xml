@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">MX Studio</string>
-    <string name="nav_folders">Folders</string>
+    <string name="nav_folders">Videos</string>
     <string name="nav_music">Music</string>
     <string name="nav_livetv">Live TV</string>
     <string name="nav_movies">Movies</string>

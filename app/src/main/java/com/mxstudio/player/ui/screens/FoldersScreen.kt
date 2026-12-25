@@ -114,19 +114,19 @@ fun FoldersScreen(
         onOpenFolder(null)
     }
 
-    val publicItems = remember(uiState.persisted.libraryItems) {
-        uiState.persisted.libraryItems.filter { !it.isPrivate }
+    val videoItems = remember(uiState.persisted.libraryItems) {
+        uiState.persisted.libraryItems.filter { !it.isPrivate && it.kind == MediaKind.VIDEO }
     }
-    val folderGroups = remember(publicItems) {
-        LibraryStateUtils.groupMediaByFolder(publicItems)
+    val folderGroups = remember(videoItems) {
+        LibraryStateUtils.groupMediaByFolder(videoItems)
             .sortedBy { it.name.lowercase() }
     }
-    val folderFiles = remember(selectedFolder, publicItems) {
+    val folderFiles = remember(selectedFolder, videoItems) {
         if (selectedFolder == null) {
             emptyList()
         } else {
             LibraryStateUtils.sortMediaItems(
-                publicItems.filter { it.folder == selectedFolder },
+                videoItems.filter { it.folder == selectedFolder },
                 SortField.DATE,
                 ascending = false
             )
@@ -141,15 +141,15 @@ fun FoldersScreen(
         if (selectedFolder != null) {
             MxStudioHeader(
                 title = selectedFolder,
-                subtitlePrefix = "${folderFiles.size} file${if (folderFiles.size == 1) "" else "s"}",
+                subtitlePrefix = "${folderFiles.size} video${if (folderFiles.size == 1) "" else "s"}",
                 subtitleHighlight = "Folder",
                 onBack = { onOpenFolder(null) }
             )
         } else {
             MxStudioHeader(
-                title = "Folders",
+                title = "Videos",
                 subtitlePrefix = "${folderGroups.size} folder${if (folderGroups.size == 1) "" else "s"}",
-                subtitleHighlight = "${publicItems.size} file${if (publicItems.size == 1) "" else "s"}"
+                subtitleHighlight = "${videoItems.size} video${if (videoItems.size == 1) "" else "s"}"
             )
         }
 
@@ -166,8 +166,8 @@ fun FoldersScreen(
         if (selectedFolder != null) {
             if (folderFiles.isEmpty()) {
                 EmptyFoldersPlaceholder(
-                    title = "This folder is empty",
-                    subtitle = "No playable files found here."
+                    title = "No videos in this folder",
+                    subtitle = "Only video files are shown here."
                 )
             } else {
                 LazyColumn(
@@ -212,7 +212,7 @@ fun FoldersScreen(
                                     )
                                     Spacer(Modifier.height(2.dp))
                                     Text(
-                                        text = "Allow access to show your video and audio folders.",
+                                        text = "Allow access to show your video folders.",
                                         color = MxTextSecondary,
                                         style = MaterialTheme.typography.bodySmall,
                                         maxLines = 2,
@@ -245,8 +245,8 @@ fun FoldersScreen(
                 if (folderGroups.isEmpty()) {
                     item(key = "folders_empty") {
                         EmptyFoldersPlaceholder(
-                            title = "No folders found",
-                            subtitle = "Videos and downloads saved on your device will appear here automatically."
+                            title = "No video folders found",
+                            subtitle = "Folders containing video files will appear here automatically."
                         )
                     }
                 } else {
@@ -325,8 +325,7 @@ private fun CleanFolderRow(
                 )
                 Spacer(Modifier.height(3.dp))
                 val meta = buildList {
-                    if (group.videoCount > 0) add("${group.videoCount} video${if (group.videoCount == 1) "" else "s"}")
-                    if (group.audioCount > 0) add("${group.audioCount} audio")
+                    add("${group.videoCount} video${if (group.videoCount == 1) "" else "s"}")
                     add(SubtitleParser.formatFileSize(group.totalSizeBytes))
                 }.joinToString("  ·  ")
                 Text(

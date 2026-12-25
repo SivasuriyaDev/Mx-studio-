@@ -30,7 +30,7 @@ data class TranslationStrings(
 object Translations {
     fun get(lang: AppLanguage): TranslationStrings = when (lang) {
         AppLanguage.EN -> TranslationStrings(
-            navFolders = "Folders",
+            navFolders = "Videos",
             navMusic = "Music",
             navLiveTv = "Live TV",
             navMovies = "Movies",
@@ -56,7 +56,7 @@ object Translations {
             watchTrailer = "Watch Trailer"
         )
         AppLanguage.TA -> TranslationStrings(
-            navFolders = "கோப்புறை",
+            navFolders = "வீடியோ",
             navMusic = "இசை",
             navLiveTv = "லைவ் டிவி",
             navMovies = "படங்கள்",
@@ -82,7 +82,7 @@ object Translations {
             watchTrailer = "டிரெய்லர் காண்க"
         )
         AppLanguage.HI -> TranslationStrings(
-            navFolders = "फ़ोल्डर",
+            navFolders = "वीडियो",
             navMusic = "संगीत",
             navLiveTv = "लाइव टीवी",
             navMovies = "फ़िल्में",
@@ -108,7 +108,7 @@ object Translations {
             watchTrailer = "ट्रेलर देखें"
         )
         AppLanguage.ES -> TranslationStrings(
-            navFolders = "Carpetas",
+            navFolders = "Videos",
             navMusic = "Música",
             navLiveTv = "TV Vivo",
             navMovies = "Películas",
@@ -134,7 +134,7 @@ object Translations {
             watchTrailer = "Ver Tráiler"
         )
         AppLanguage.JA -> TranslationStrings(
-            navFolders = "フォルダ",
+            navFolders = "動画",
             navMusic = "音楽",
             navLiveTv = "ライブTV",
             navMovies = "映画",

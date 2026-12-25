@@ -1705,7 +1705,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         st.copy(libraryItems = nextLib)
                     }
-                    showToast("Downloaded $savedName · Available in Folders → Downloads")
+                    showToast("Downloaded $savedName · Available in Videos → Downloads")
                 },
                 onFailed = { errMsg ->
                     if (!downloadManager.isCancelled(stream.id)) {
