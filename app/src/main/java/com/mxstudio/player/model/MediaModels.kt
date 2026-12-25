@@ -115,6 +115,7 @@ data class PlayerSettings(
     val seekStepSec: Int = 10,
     val autoScanStorage: Boolean = true,
     val resumePlayback: Boolean = true,
+    val subtitlesEnabled: Boolean = true,
     val preferredAudioLanguage: String = "Tamil",
     val lastBrightness: Float = -1f
 )

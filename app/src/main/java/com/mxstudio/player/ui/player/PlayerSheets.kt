@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.Flip
@@ -43,6 +44,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -72,6 +75,8 @@ import com.mxstudio.player.player.PlayerPlaybackSnapshot
 import com.mxstudio.player.ui.theme.JetBrainsMonoFamily
 import com.mxstudio.player.ui.theme.MxAmber
 import com.mxstudio.player.ui.theme.MxAmberLight
+import com.mxstudio.player.ui.theme.MxBorderStrong
+import com.mxstudio.player.ui.theme.MxCanvas
 import com.mxstudio.player.ui.theme.MxCyan
 import com.mxstudio.player.ui.theme.MxEmerald
 import com.mxstudio.player.ui.theme.MxSlateDark
@@ -607,24 +612,84 @@ internal fun formatSpeedLabel(speed: Float): String {
 internal fun SubtitlesSheet(
     tracks: List<SubtitleTrack>,
     selectedIdx: Int,
+    subtitlesEnabled: Boolean,
     offsetMs: Long,
     fontSizeSp: Float,
+    onToggleSubtitles: (Boolean) -> Unit,
     onSelectIdx: (Int) -> Unit,
     onChangeOffset: (Long) -> Unit,
     onChangeFontSize: (Float) -> Unit,
     onPickSubtitleFile: () -> Unit
 ) {
-    Column(modifier = Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(
+        modifier = Modifier
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         Text("Subtitles & Sync", style = MaterialTheme.typography.titleMedium, color = MxTextPrimary)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+
+        Surface(
+            color = if (subtitlesEnabled) MxAmber.copy(alpha = 0.14f) else MxSurface2,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, if (subtitlesEnabled) MxAmber.copy(alpha = 0.55f) else MxBorderStrong),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ClosedCaption,
+                    contentDescription = null,
+                    tint = if (subtitlesEnabled) MxAmber else MxTextMuted,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (subtitlesEnabled) "Subtitles ON" else "Subtitles OFF",
+                        color = MxTextPrimary,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (subtitlesEnabled) {
+                            "Showing embedded & imported subtitles"
+                        } else {
+                            "Hidden for all videos until turned on"
+                        },
+                        color = MxTextSecondary,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+                Switch(
+                    checked = subtitlesEnabled,
+                    onCheckedChange = onToggleSubtitles,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = MxCanvas,
+                        checkedTrackColor = MxAmber
+                    ),
+                    modifier = Modifier.testTag("subtitles_toggle_switch")
+                )
+            }
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState())
+        ) {
             FilterChip(
-                selected = selectedIdx < 0,
+                selected = !subtitlesEnabled || selectedIdx < 0,
                 onClick = { onSelectIdx(-1) },
-                label = { Text("Off") }
+                label = { Text("Off") },
+                modifier = Modifier.testTag("subtitles_chip_off")
             )
             tracks.forEachIndexed { idx, track ->
                 FilterChip(
-                    selected = selectedIdx == idx,
+                    selected = subtitlesEnabled && selectedIdx == idx,
                     onClick = { onSelectIdx(idx) },
                     label = { Text(track.label) }
                 )
@@ -635,7 +700,11 @@ internal fun SubtitlesSheet(
             Spacer(Modifier.width(8.dp))
             Text("Import .SRT / .VTT / .ASS")
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text("Sync Offset: ${offsetMs / 1000f}s", color = MxTextSecondary)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { onChangeOffset(offsetMs - 500L) }) { Text("-0.5s") }

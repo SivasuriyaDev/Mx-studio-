@@ -67,21 +67,25 @@ import com.mxstudio.player.player.TorrentPhase
 import com.mxstudio.player.player.TorrentStreamEngine
 import com.mxstudio.player.player.TorrentStreamState
 import com.mxstudio.player.service.MediaPlaybackService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 
 data class MxUiState(
@@ -177,6 +181,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var mediaControllerFuture: ListenableFuture<MediaController>? = null
     private val torrentEngine = TorrentStreamEngine.getInstance(appContext)
     private val downloadManager = MediaDownloadManager.getInstance(appContext)
+    private val downloadResolveJobs = ConcurrentHashMap<String, Job>()
     private var torrentObserverJob: Job? = null
     private var lastTorrentLaunch: TorrentLaunchRequest? = null
     private var saveStateJob: Job? = null
@@ -595,6 +600,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             st.copy(settings = st.settings.copy(resumePlayback = enabled))
         }
         showToast(if (enabled) "Resume Play enabled" else "Resume Play disabled")
+    }
+
+    fun setSubtitlesEnabled(enabled: Boolean) {
+        updatePersisted { st ->
+            st.copy(settings = st.settings.copy(subtitlesEnabled = enabled))
+        }
+        playerController.setSubtitlesEnabled(enabled)
+        showToast(if (enabled) "Subtitles ON" else "Subtitles OFF")
     }
 
     fun resumeLastVideo() {
@@ -1533,6 +1546,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelMovieDownload(streamId: String) {
+        downloadResolveJobs.remove(streamId)?.cancel()
         downloadManager.cancelDownload(streamId)
         showToast("Download cancelled")
     }
@@ -1547,10 +1561,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showToast("Tap Play to stream this torrent in-app")
             return
         }
-        viewModelScope.launch {
-            val baseTitle = "${movie.name} · ${stream.qualityLabel}"
-            downloadManager.markResolving(stream.id, baseTitle)
-            var finalUrl = stream.directUrl
+        downloadResolveJobs.remove(stream.id)?.cancel()
+        val job = viewModelScope.launch {
+            try {
+                val baseTitle = "${movie.name} · ${stream.qualityLabel}"
+                downloadManager.markResolving(stream.id, baseTitle)
+                var finalUrl = stream.directUrl
             var cookie: String? = null
             var referer = stream.referer
             var origin: String? = null
@@ -1664,6 +1680,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ConnectivityRepository.deriveOrigin(url)
                 } else null
 
+            if (!currentCoroutineContext().isActive || downloadManager.isCancelled(stream.id)) {
+                return@launch
+            }
             showToast("Downloading $safeName to Downloads/MXStudio")
             downloadManager.startDownload(
                 streamId = stream.id,
@@ -1689,10 +1708,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     showToast("Downloaded $savedName · Available in Folders → Downloads")
                 },
                 onFailed = { errMsg ->
-                    showToast("Download failed: $errMsg")
+                    if (!downloadManager.isCancelled(stream.id)) {
+                        showToast("Download failed: $errMsg")
+                    }
                 }
             )
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                val thisJob = currentCoroutineContext()[Job]
+                if (thisJob != null) {
+                    downloadResolveJobs.remove(stream.id, thisJob)
+                }
+            }
         }
+        downloadResolveJobs[stream.id] = job
     }
 
     private fun isTorrentUrl(url: String?): Boolean {

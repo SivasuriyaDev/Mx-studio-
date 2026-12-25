@@ -500,9 +500,15 @@ fun MovieDetailScreen(
                                             )
                                         } else {
                                             CircularProgressIndicator(
-                                                modifier = Modifier.size(20.dp),
-                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(28.dp),
+                                                strokeWidth = 2.5.dp,
                                                 color = MxCyan
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = "Cancel download",
+                                                tint = MxTextPrimary,
+                                                modifier = Modifier.size(14.dp)
                                             )
                                         }
                                     }
@@ -1014,9 +1020,15 @@ fun MovieDetailScreen(
                                                 )
                                             } else {
                                                 CircularProgressIndicator(
-                                                    modifier = Modifier.size(20.dp),
-                                                    strokeWidth = 2.dp,
+                                                    modifier = Modifier.size(26.dp),
+                                                    strokeWidth = 2.5.dp,
                                                     color = MxCyan
+                                                )
+                                                Icon(
+                                                    imageVector = Icons.Filled.Close,
+                                                    contentDescription = "Cancel download",
+                                                    tint = MxTextPrimary,
+                                                    modifier = Modifier.size(13.dp)
                                                 )
                                             }
                                         }
@@ -1103,6 +1115,12 @@ fun MovieDetailScreen(
                                             text = "${MediaDownloadManager.formatBytes(dlState.speedBps)}/s",
                                             color = MxCyan,
                                             fontFamily = JetBrainsMonoFamily,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "Tap × to cancel",
+                                            color = MxTextMuted,
                                             style = MaterialTheme.typography.labelSmall
                                         )
                                     }

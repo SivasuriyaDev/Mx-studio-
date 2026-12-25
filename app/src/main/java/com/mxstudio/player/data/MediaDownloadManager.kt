@@ -23,11 +23,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.Call
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
@@ -74,6 +77,8 @@ class MediaDownloadManager private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val activeCalls = ConcurrentHashMap<String, Call>()
+    private val cancelledIds = ConcurrentHashMap.newKeySet<String>()
     private val notifIds = ConcurrentHashMap<String, Int>()
     private var nextNotifId = 4100
 
@@ -122,6 +127,7 @@ class MediaDownloadManager private constructor(context: Context) {
     }
 
     fun markResolving(streamId: String, title: String) {
+        cancelledIds.remove(streamId)
         updateTask(
             streamId,
             DownloadTaskState(
@@ -134,6 +140,7 @@ class MediaDownloadManager private constructor(context: Context) {
     }
 
     fun markFailed(streamId: String, title: String, message: String) {
+        if (streamId in cancelledIds) return
         updateTask(
             streamId,
             DownloadTaskState(
@@ -145,15 +152,25 @@ class MediaDownloadManager private constructor(context: Context) {
         )
     }
 
+    fun isCancelled(streamId: String): Boolean = streamId in cancelledIds
+
     fun isActivelyDownloading(streamId: String): Boolean = activeJobs[streamId]?.isActive == true
 
     fun cancelDownload(streamId: String) {
+        cancelledIds.add(streamId)
+        activeCalls.remove(streamId)?.cancel()
         activeJobs.remove(streamId)?.cancel()
         _downloads.update { current ->
             val prev = current[streamId] ?: return@update current
-            current + (streamId to prev.copy(phase = DownloadPhase.CANCELLED, speedBps = 0L))
+            current + (streamId to prev.copy(phase = DownloadPhase.CANCELLED, speedBps = 0L, errorMessage = null))
         }
         dismissNotification(streamId)
+    }
+
+    private fun checkCancelled(streamId: String, active: Boolean) {
+        if (streamId in cancelledIds || !active) {
+            throw CancellationException("Download cancelled")
+        }
     }
 
     fun startDownload(
@@ -171,11 +188,14 @@ class MediaDownloadManager private constructor(context: Context) {
         onCompleted: (MediaItem, String) -> Unit,
         onFailed: (String) -> Unit
     ) {
+        activeCalls.remove(streamId)?.cancel()
         activeJobs.remove(streamId)?.cancel()
+        cancelledIds.remove(streamId)
         val job = scope.launch {
             var target: DownloadTarget? = null
             val notifId = notifIds.getOrPut(streamId) { nextNotifId++ }
             try {
+                checkCancelled(streamId, currentCoroutineContext().isActive)
                 val safeUrl = ConnectivityRepository.sanitizeUrl(rawUrl)
                 if (!ConnectivityRepository.isPublicHttpUrl(safeUrl)) {
                     throw IOException("Invalid or blocked download URL")
@@ -200,7 +220,7 @@ class MediaDownloadManager private constructor(context: Context) {
                 postProgressNotification(notifId, title, "Starting download...", 0, true)
 
                 if (isHlsUrl) {
-                    val m3u8Text = fetchTextWithHeaders(safeUrl, headers)
+                    val m3u8Text = fetchTextWithHeaders(streamId, safeUrl, headers)
                     if (m3u8Text.trimStart().startsWith("#EXTM3U", ignoreCase = true)) {
                         val hlsResult = downloadHlsVod(
                             streamId = streamId,
@@ -214,6 +234,7 @@ class MediaDownloadManager private constructor(context: Context) {
                                 createDownloadTarget(fileName, mime).also { target = it }
                             }
                         )
+                        checkCancelled(streamId, currentCoroutineContext().isActive)
                         val saved = target ?: throw IOException("Could not create destination file")
                         val finalizedUri = finalizeTarget(saved)
                         completeTask(
@@ -232,14 +253,18 @@ class MediaDownloadManager private constructor(context: Context) {
                     }
                 }
 
-                ConnectivityRepository.streamClient.newCall(probeReq).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IOException("Server returned HTTP ${resp.code}")
-                    }
-                    val finalReqUrl = resp.request.url.toString()
-                    val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
-                    val disp = resp.header("Content-Disposition").orEmpty()
-                    val body = resp.body ?: throw IOException("Empty server response")
+                val call = ConnectivityRepository.streamClient.newCall(probeReq)
+                activeCalls[streamId] = call
+                try {
+                    checkCancelled(streamId, currentCoroutineContext().isActive)
+                    call.execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw IOException("Server returned HTTP ${resp.code}")
+                        }
+                        val finalReqUrl = resp.request.url.toString()
+                        val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+                        val disp = resp.header("Content-Disposition").orEmpty()
+                        val body = resp.body ?: throw IOException("Empty server response")
 
                     // Handle redirected or mislabeled HLS playlists cleanly
                     if ("mpegurl" in ct || isHlsUrl(finalReqUrl)) {
@@ -301,11 +326,10 @@ class MediaDownloadManager private constructor(context: Context) {
                     dest.outputStream.use { out ->
                         body.byteStream().use { input ->
                             while (true) {
-                                if (activeJobs[streamId]?.isCancelled == true) {
-                                    throw CancellationException("Download cancelled")
-                                }
+                                checkCancelled(streamId, currentCoroutineContext().isActive)
                                 val read = input.read(buf)
                                 if (read == -1) break
+                                checkCancelled(streamId, currentCoroutineContext().isActive)
                                 out.write(buf, 0, read)
                                 downloaded += read
 
@@ -354,6 +378,7 @@ class MediaDownloadManager private constructor(context: Context) {
                         throw IOException("Downloaded file was empty or blocked by server")
                     }
 
+                    checkCancelled(streamId, currentCoroutineContext().isActive)
                     val finalizedUri = finalizeTarget(dest)
                     completeTask(
                         streamId = streamId,
@@ -367,14 +392,21 @@ class MediaDownloadManager private constructor(context: Context) {
                         notifId = notifId,
                         onCompleted = onCompleted
                     )
+                    }
+                } finally {
+                    activeCalls.remove(streamId, call)
                 }
             } catch (ce: CancellationException) {
                 target?.let { cleanupTarget(it) }
                 dismissNotification(streamId)
                 throw ce
             } catch (t: Throwable) {
-                Log.w(TAG, "Download failed for $title", t)
                 target?.let { cleanupTarget(it) }
+                if (streamId in cancelledIds || !currentCoroutineContext().isActive) {
+                    dismissNotification(streamId)
+                    throw CancellationException("Download cancelled", t)
+                }
+                Log.w(TAG, "Download failed for $title", t)
                 val msg = t.message?.takeIf { it.isNotBlank() } ?: "Download failed"
                 updateTask(
                     streamId,
@@ -389,7 +421,11 @@ class MediaDownloadManager private constructor(context: Context) {
                 postResultNotification(notifId, title, "Download failed: $msg", isError = true)
                 onFailed(msg)
             } finally {
-                activeJobs.remove(streamId)
+                val thisJob = currentCoroutineContext()[Job]
+                if (thisJob != null) {
+                    activeJobs.remove(streamId, thisJob)
+                }
+                activeCalls.remove(streamId)
             }
         }
         activeJobs[streamId] = job
@@ -444,7 +480,7 @@ class MediaDownloadManager private constructor(context: Context) {
         onCompleted(mediaItem, fileName)
     }
 
-    private fun downloadHlsVod(
+    private suspend fun downloadHlsVod(
         streamId: String,
         title: String,
         playlistUrl: String,
@@ -462,7 +498,7 @@ class MediaDownloadManager private constructor(context: Context) {
             val variantUrl = pickBestHlsVariant(activeUrl, activeText)
                 ?: throw IOException("No downloadable video variant found in HLS playlist")
             activeUrl = variantUrl
-            activeText = fetchTextWithHeaders(activeUrl, headers)
+            activeText = fetchTextWithHeaders(streamId, activeUrl, headers)
             if (!activeText.trimStart().startsWith("#EXTM3U", ignoreCase = true)) {
                 throw IOException("Variant playlist unavailable")
             }
@@ -543,25 +579,24 @@ class MediaDownloadManager private constructor(context: Context) {
 
         dest.outputStream.use { out ->
             if (initMapUrl != null && ConnectivityRepository.isPublicHttpUrl(initMapUrl)) {
-                val initBytes = fetchBytesWithRetry(initMapUrl, headers)
+                val initBytes = fetchBytesWithRetry(streamId, initMapUrl, headers)
                 out.write(initBytes)
                 totalWritten += initBytes.size
             }
 
             segments.forEachIndexed { idx, seg ->
-                if (activeJobs[streamId]?.isCancelled == true) {
-                    throw CancellationException("Download cancelled")
-                }
-                val rawBytes = fetchBytesWithRetry(seg.url, headers)
+                checkCancelled(streamId, currentCoroutineContext().isActive)
+                val rawBytes = fetchBytesWithRetry(streamId, seg.url, headers)
                 val finalBytes = if (!seg.keyUri.isNullOrBlank()) {
                     val key = keyCache.getOrPut(seg.keyUri) {
-                        fetchBytesWithRetry(seg.keyUri, headers)
+                        fetchBytesWithRetry(streamId, seg.keyUri, headers)
                     }
                     val iv = seg.explicitIv ?: sequenceToIv(seg.sequence)
                     decryptAes128(rawBytes, key, iv)
                 } else {
                     rawBytes
                 }
+                checkCancelled(streamId, currentCoroutineContext().isActive)
                 out.write(finalBytes)
                 totalWritten += finalBytes.size
 
@@ -635,31 +670,51 @@ class MediaDownloadManager private constructor(context: Context) {
         return bestUrl
     }
 
-    private fun fetchTextWithHeaders(url: String, headers: Map<String, String>): String {
+    private suspend fun fetchTextWithHeaders(streamId: String, url: String, headers: Map<String, String>): String {
+        checkCancelled(streamId, currentCoroutineContext().isActive)
         val req = Request.Builder().url(url).apply {
             headers.forEach { (k, v) -> header(k, v) }
         }.get().build()
-        ConnectivityRepository.streamClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} loading playlist")
-            return resp.body?.string().orEmpty()
+        val call = ConnectivityRepository.streamClient.newCall(req)
+        activeCalls[streamId] = call
+        return try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} loading playlist")
+                resp.body?.string().orEmpty()
+            }
+        } finally {
+            activeCalls.remove(streamId, call)
         }
     }
 
-    private fun fetchBytesWithRetry(url: String, headers: Map<String, String>, retries: Int = 2): ByteArray {
+    private suspend fun fetchBytesWithRetry(
+        streamId: String,
+        url: String,
+        headers: Map<String, String>,
+        retries: Int = 2
+    ): ByteArray {
         var lastErr: Exception? = null
         for (attempt in 0..retries) {
+            checkCancelled(streamId, currentCoroutineContext().isActive)
+            val req = Request.Builder().url(url).apply {
+                headers.forEach { (k, v) -> header(k, v) }
+            }.get().build()
+            val call = ConnectivityRepository.streamClient.newCall(req)
+            activeCalls[streamId] = call
             try {
-                val req = Request.Builder().url(url).apply {
-                    headers.forEach { (k, v) -> header(k, v) }
-                }.get().build()
-                ConnectivityRepository.streamClient.newCall(req).execute().use { resp ->
+                call.execute().use { resp ->
                     if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} downloading segment")
                     return resp.body?.bytes() ?: throw IOException("Empty segment response")
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
+                if (streamId in cancelledIds || !currentCoroutineContext().isActive) {
+                    throw CancellationException("Download cancelled", e)
+                }
                 lastErr = e
+            } finally {
+                activeCalls.remove(streamId, call)
             }
         }
         throw lastErr ?: IOException("Failed to fetch stream segment")

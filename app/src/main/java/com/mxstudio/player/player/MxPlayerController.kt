@@ -465,6 +465,14 @@ class MxPlayerController(context: Context) {
             .build()
     }
 
+    fun setSubtitlesEnabled(enabled: Boolean) {
+        val player = exoPlayer ?: return
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !enabled)
+            .build()
+    }
+
     fun setPlayWhenReady(play: Boolean) {
         exoPlayer?.playWhenReady = play
         syncSnapshot()

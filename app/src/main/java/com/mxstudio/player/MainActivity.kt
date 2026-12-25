@@ -537,7 +537,9 @@ private fun MxStudioRoot(
                 onRequestPip = onRequestPip,
                 torrentState = uiState.torrentState,
                 onOpenTorrentExternally = viewModel::openActiveTorrentExternally,
-                onRetryTorrent = viewModel::retryActiveTorrent
+                onRetryTorrent = viewModel::retryActiveTorrent,
+                subtitlesEnabled = uiState.persisted.settings.subtitlesEnabled,
+                onToggleSubtitles = viewModel::setSubtitlesEnabled
             )
         }
 

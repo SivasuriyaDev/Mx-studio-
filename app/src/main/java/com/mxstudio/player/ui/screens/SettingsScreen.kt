@@ -239,6 +239,15 @@ fun SettingsScreen(
                         onCheckedChange = { v -> onUpdateSettings { it.copy(resumePlayback = v) } }
                     )
                 }
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("Subtitles (On / Off)", color = MxTextPrimary, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = settings.subtitlesEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(subtitlesEnabled = v) } },
+                        modifier = Modifier.testTag("settings_subtitles_switch")
+                    )
+                }
             }
         }
 

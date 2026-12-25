@@ -214,7 +214,9 @@ fun PlayerScreen(
     onRequestPip: () -> Unit,
     torrentState: TorrentStreamState = TorrentStreamState(),
     onOpenTorrentExternally: () -> Unit = {},
-    onRetryTorrent: () -> Unit = {}
+    onRetryTorrent: () -> Unit = {},
+    subtitlesEnabled: Boolean = true,
+    onToggleSubtitles: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val hostView = LocalView.current
@@ -277,9 +279,14 @@ fun PlayerScreen(
                 if (cues.isNotEmpty()) {
                     onImportSubtitleTrack(SubtitleTrack(lang = "custom", label = "Imported Subtitles", cues = cues))
                     selectedSubtitleTrackIdx = item.subtitleTracks.size
+                    if (!subtitlesEnabled) onToggleSubtitles(true)
                 }
             }
         }
+    }
+
+    LaunchedEffect(subtitlesEnabled, item.id) {
+        controller.setSubtitlesEnabled(subtitlesEnabled)
     }
 
     // Apply window brightness cleanly and restore system brightness + orientation on exit
@@ -439,7 +446,11 @@ fun PlayerScreen(
         }
         list
     }
-    val activeCues = allSubTracks.getOrNull(selectedSubtitleTrackIdx)?.cues.orEmpty()
+    val activeCues = if (subtitlesEnabled && selectedSubtitleTrackIdx >= 0) {
+        allSubTracks.getOrNull(selectedSubtitleTrackIdx)?.cues.orEmpty()
+    } else {
+        emptyList()
+    }
     val currentCue = remember(activeCues, snapshot.positionMs, subtitleOffsetMs) {
         SubtitleParser.findActiveCue(activeCues, snapshot.positionMs, subtitleOffsetMs)
     }
@@ -560,6 +571,7 @@ fun PlayerScreen(
                                     view.requestLayout()
                                     view.findViewById<View?>(androidx.media3.ui.R.id.exo_content_frame)?.requestLayout()
                                 }
+                                view.subtitleView?.visibility = if (subtitlesEnabled) View.VISIBLE else View.GONE
                             },
                             modifier = Modifier.fillMaxSize()
                         )
@@ -1506,12 +1518,13 @@ fun PlayerScreen(
                                             modifier = Modifier.testTag("player_aspect_btn")
                                         )
 
+                                        val ccActive = subtitlesEnabled && (selectedSubtitleTrackIdx >= 0 || allSubTracks.isEmpty())
                                         VideoHudPill(
-                                            text = if (selectedSubtitleTrackIdx >= 0) "CC On" else "CC Off",
+                                            text = if (ccActive) "CC On" else "CC Off",
                                             icon = Icons.Default.ClosedCaption,
-                                            iconTint = if (selectedSubtitleTrackIdx >= 0) MxAmber else Color.White,
+                                            iconTint = if (ccActive) MxAmber else Color.White,
                                             backgroundColor = VideoChipDarkFill,
-                                            borderColor = if (selectedSubtitleTrackIdx >= 0) MxAmber.copy(alpha = 0.55f) else VideoHudBorder,
+                                            borderColor = if (ccActive) MxAmber.copy(alpha = 0.55f) else VideoHudBorder,
                                             textColor = Color.White,
                                             onClick = {
                                                 hudInteractionNonce++
@@ -1621,9 +1634,23 @@ fun PlayerScreen(
                 PlayerSheetType.SUBTITLES -> SubtitlesSheet(
                     tracks = allSubTracks,
                     selectedIdx = selectedSubtitleTrackIdx,
+                    subtitlesEnabled = subtitlesEnabled,
                     offsetMs = subtitleOffsetMs,
                     fontSizeSp = subtitleSizeSp,
-                    onSelectIdx = { selectedSubtitleTrackIdx = it },
+                    onToggleSubtitles = { enabled ->
+                        onToggleSubtitles(enabled)
+                        if (enabled && selectedSubtitleTrackIdx < 0 && allSubTracks.isNotEmpty()) {
+                            selectedSubtitleTrackIdx = 0
+                        }
+                    },
+                    onSelectIdx = { idx ->
+                        selectedSubtitleTrackIdx = idx
+                        if (idx < 0) {
+                            onToggleSubtitles(false)
+                        } else if (!subtitlesEnabled) {
+                            onToggleSubtitles(true)
+                        }
+                    },
                     onChangeOffset = { subtitleOffsetMs = it },
                     onChangeFontSize = { subtitleSizeSp = it },
                     onPickSubtitleFile = { subtitlePicker.launch(arrayOf("*/*")) }
