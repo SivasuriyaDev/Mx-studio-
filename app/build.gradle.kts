@@ -12,8 +12,8 @@ android {
         applicationId = "com.aistudio.mxstudio.kxrmzp"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
-        versionName = "2.2.0"
+        versionCode = 2
+        versionName = "2.2.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

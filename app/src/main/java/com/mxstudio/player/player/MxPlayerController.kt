@@ -15,6 +15,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -59,7 +60,10 @@ data class PlayerPlaybackSnapshot(
     val playbackSpeed: Float = 1.0f,
     val errorMessage: String? = null,
     val embeddedAudioTracks: List<EmbeddedAudioTrackInfo> = emptyList(),
-    val isDemoVisualMode: Boolean = false
+    val isDemoVisualMode: Boolean = false,
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0,
+    val videoPixelRatio: Float = 1.0f
 )
 
 @OptIn(UnstableApi::class)
@@ -200,6 +204,18 @@ class MxPlayerController(context: Context) {
 
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 dspEngine.attachToSession(audioSessionId)
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    _snapshot.update {
+                        it.copy(
+                            videoWidth = videoSize.width,
+                            videoHeight = videoSize.height,
+                            videoPixelRatio = videoSize.pixelWidthHeightRatio.takeIf { r -> r > 0f } ?: 1.0f
+                        )
+                    }
+                }
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -354,7 +370,14 @@ class MxPlayerController(context: Context) {
         val startMs = if (!item.isLiveStream && resumeSec > 0.5) (resumeSec * 1000.0).toLong() else 0L
 
         _snapshot.update {
-            it.copy(errorMessage = null, isDemoVisualMode = isDemoMode, embeddedAudioTracks = emptyList())
+            it.copy(
+                errorMessage = null,
+                isDemoVisualMode = isDemoMode,
+                embeddedAudioTracks = emptyList(),
+                videoWidth = 0,
+                videoHeight = 0,
+                videoPixelRatio = 1.0f
+            )
         }
 
         player.setMediaSource(mediaSource, startMs)

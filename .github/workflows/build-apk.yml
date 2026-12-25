@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build & Release Android APK
 
 on:
   push:
@@ -16,16 +16,16 @@ on:
       build_variant:
         description: 'APK build variant'
         required: true
-        default: 'both'
+        default: 'release'
         type: choice
         options:
-          - debug
           - release
+          - debug
           - both
       create_release:
-        description: 'Attach APKs to a GitHub Release (manual trigger)'
+        description: 'Attach signed APK(s) to a GitHub Release'
         required: false
-        default: false
+        default: true
         type: boolean
 
 concurrency:
@@ -37,7 +37,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build MX Studio APK
+    name: Build MX Studio Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -56,22 +56,23 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Prepare Gradle wrapper & debug keystore
+      - name: Prepare Gradle wrapper & signing keystore
         run: |
           chmod +x ./gradlew
           if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
             echo "Decoded debug.keystore from debug.keystore.base64"
           fi
+          ./gradlew --version
 
       - name: Determine app version and tasks
         id: meta
         run: |
           VERSION=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          VERSION=${VERSION:-1.0.0}
+          VERSION=${VERSION:-2.2.1}
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-          VARIANT="${{ inputs.build_variant || 'both' }}"
+          VARIANT="${{ inputs.build_variant || 'release' }}"
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             VARIANT="debug"
           fi
@@ -92,36 +93,91 @@ jobs:
       - name: Build Android APK(s)
         run: ./gradlew ${{ steps.meta.outputs.tasks }} --no-daemon
 
-      - name: Sign Release APK (if keystore secret is configured)
+      - name: Align, Sign & Verify Release APK
         if: steps.meta.outputs.variant == 'release' || steps.meta.outputs.variant == 'both'
+        id: sign
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
-          SIGNED_APK="app/build/outputs/apk/release/app-release.apk"
+          PRE_SIGNED_APK="app/build/outputs/apk/release/app-release.apk"
+          ALIGNED_APK="app/build/outputs/apk/release/app-release-aligned.apk"
+          FINAL_APK="app/build/outputs/apk/release/app-release-signed.apk"
 
-          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -f "$UNSIGNED_APK" ]; then
-            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > release.keystore
-            BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
-            "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$UNSIGNED_APK" "app/build/outputs/apk/release/app-release-aligned.apk"
-            "$BUILD_TOOLS_DIR/apksigner" sign \
-              --ks release.keystore \
-              --ks-pass env:RELEASE_KEYSTORE_PASSWORD \
-              --ks-key-alias "$RELEASE_KEY_ALIAS" \
-              --key-pass env:RELEASE_KEY_PASSWORD \
-              --out "$SIGNED_APK" \
-              "app/build/outputs/apk/release/app-release-aligned.apk"
-            rm -f release.keystore "app/build/outputs/apk/release/app-release-aligned.apk"
-            echo "Signed release APK with repository keystore secret."
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          BUILD_TOOLS_DIR=$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
+          echo "Using build-tools: $BUILD_TOOLS_DIR"
+
+          if [ -f "$PRE_SIGNED_APK" ] && [ ! -f "$UNSIGNED_APK" ]; then
+            echo "Release APK already signed by Gradle."
+            cp "$PRE_SIGNED_APK" "$FINAL_APK"
+            SIGN_METHOD="Gradle Signing Config"
           else
-            echo "No RELEASE_KEYSTORE_BASE64 secret configured; keeping unsigned release APK."
+            if [ ! -f "$UNSIGNED_APK" ]; then
+              echo "::error::Expected $UNSIGNED_APK was not generated."
+              exit 1
+            fi
+
+            # Align APK entries on 4-byte boundaries (and page-align native libs) before signing
+            "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+
+            if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_KEYSTORE_PASSWORD" ] && [ -n "$RELEASE_KEY_ALIAS" ]; then
+              echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > release.keystore
+              KEY_PASS="${RELEASE_KEY_PASSWORD:-$RELEASE_KEYSTORE_PASSWORD}"
+              "$BUILD_TOOLS_DIR/apksigner" sign \
+                --ks release.keystore \
+                --ks-pass env:RELEASE_KEYSTORE_PASSWORD \
+                --ks-key-alias "$RELEASE_KEY_ALIAS" \
+                --key-pass env:KEY_PASS \
+                --v1-signing-enabled true \
+                --v2-signing-enabled true \
+                --v3-signing-enabled true \
+                --out "$FINAL_APK" \
+                "$ALIGNED_APK"
+              rm -f release.keystore
+              SIGN_METHOD="Production Release Keystore Secret"
+            else
+              FALLBACK_KS="debug.keystore"
+              if [ ! -f "$FALLBACK_KS" ]; then
+                echo "Generating temporary installable fallback keystore..."
+                keytool -genkeypair -v \
+                  -keystore "$FALLBACK_KS" \
+                  -storepass android \
+                  -alias androiddebugkey \
+                  -keypass android \
+                  -keyalg RSA \
+                  -keysize 2048 \
+                  -validity 10000 \
+                  -dname "CN=MX Studio,OU=Android,O=MX Studio,L=Local,S=TN,C=IN"
+              fi
+              "$BUILD_TOOLS_DIR/apksigner" sign \
+                --ks "$FALLBACK_KS" \
+                --ks-pass pass:android \
+                --ks-key-alias androiddebugkey \
+                --key-pass pass:android \
+                --v1-signing-enabled true \
+                --v2-signing-enabled true \
+                --v3-signing-enabled true \
+                --out "$FINAL_APK" \
+                "$ALIGNED_APK"
+              SIGN_METHOD="Repo Fallback Keystore (installable on phones; add RELEASE_KEYSTORE_BASE64 secret for Play Store)"
+            fi
+            rm -f "$ALIGNED_APK"
           fi
 
-      - name: Collect APK outputs
+          # Strictly verify alignment and v1/v2/v3 signatures so broken APKs can never be uploaded
+          "$BUILD_TOOLS_DIR/zipalign" -c -p 4 "$FINAL_APK"
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose "$FINAL_APK"
+          mv -f "$FINAL_APK" "$PRE_SIGNED_APK"
+          echo "sign_method=$SIGN_METHOD" >> "$GITHUB_OUTPUT"
+
+      - name: Collect APK outputs & write summary
         run: |
+          set -euo pipefail
           mkdir -p dist-apks
           VERSION="${{ steps.meta.outputs.version }}"
 
@@ -131,11 +187,26 @@ jobs:
 
           if [ -f app/build/outputs/apk/release/app-release.apk ]; then
             cp app/build/outputs/apk/release/app-release.apk "dist-apks/MX-Studio-v${VERSION}-release.apk"
-          elif [ -f app/build/outputs/apk/release/app-release-unsigned.apk ]; then
-            cp app/build/outputs/apk/release/app-release-unsigned.apk "dist-apks/MX-Studio-v${VERSION}-release-unsigned.apk"
           fi
 
           ls -lh dist-apks
+
+          {
+            echo "## MX Studio v${VERSION} APK Build Summary"
+            echo ""
+            echo "- **Variant:** \`${{ steps.meta.outputs.variant }}\`"
+            echo "- **Signing:** ${{ steps.sign.outputs.sign_method || 'Debug Keystore' }}"
+            echo "- **Gradle:** \`$(grep distributionUrl gradle/wrapper/gradle-wrapper.properties | sed -E 's/.*gradle-([0-9.]+)-.*/\1/')\`"
+            echo ""
+            echo "| APK File | Size | SHA-256 |"
+            echo "| --- | --- | --- |"
+            for f in dist-apks/*.apk; do
+              NAME=$(basename "$f")
+              SIZE=$(du -h "$f" | cut -f1)
+              HASH=$(sha256sum "$f" | cut -d' ' -f1)
+              echo "| \`$NAME\` | $SIZE | \`$HASH\` |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v6
@@ -149,6 +220,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           VERSION="${{ steps.meta.outputs.version }}"
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             TAG="${{ github.ref_name }}"

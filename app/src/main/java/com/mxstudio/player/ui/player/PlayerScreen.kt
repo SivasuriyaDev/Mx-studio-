@@ -6,10 +6,16 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
+import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,6 +28,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -31,11 +41,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -53,12 +63,14 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Lock
@@ -109,16 +121,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -130,6 +146,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.mxstudio.player.R
 import com.mxstudio.player.data.DemoMedia
 import com.mxstudio.player.data.SafMediaScanner
 import com.mxstudio.player.data.SubtitleParser
@@ -165,6 +182,7 @@ import com.mxstudio.player.ui.theme.MxTextSecondary
 import com.mxstudio.player.ui.theme.MxViolet
 import com.mxstudio.player.ui.theme.OutfitFontFamily
 import kotlinx.coroutines.delay
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 private enum class PlayerSheetType {
@@ -177,6 +195,7 @@ private enum class PlayerSheetType {
     SLEEP_TIMER,
     ADD_TO_PLAYLIST,
     VOLUME,
+    VIDEO_FIT,
     MORE_TOOLS
 }
 
@@ -227,14 +246,17 @@ fun PlayerScreen(
     onRequestPip: () -> Unit
 ) {
     val context = LocalContext.current
+    val hostView = LocalView.current
     val configuration = LocalConfiguration.current
     val item = request.item
     val isAudio = item.kind == MediaKind.AUDIO
 
     var controlsVisible by remember { mutableStateOf(true) }
     var lockMode by remember { mutableStateOf(LockMode.NONE) }
-    var aspectMode by remember { mutableStateOf(AspectMode.FIT) }
-    var zoomLevel by remember { mutableFloatStateOf(1.0f) }
+    var aspectMode by remember(item.id) { mutableStateOf(AspectMode.FIT) }
+    var zoomLevel by remember(item.id) { mutableFloatStateOf(1.0f) }
+    var panX by remember(item.id) { mutableFloatStateOf(0f) }
+    var panY by remember(item.id) { mutableFloatStateOf(0f) }
     var isMirrored by remember { mutableStateOf(false) }
     var volumePercent by remember { mutableIntStateOf(100) }
     var isMuted by remember { mutableStateOf(false) }
@@ -281,23 +303,46 @@ fun PlayerScreen(
         }
     }
 
-    // Auto-rotate to horizontal landscape as soon as video playback starts
-    LaunchedEffect(item.id, isAudio) {
+    // Auto-rotate to horizontal landscape, hide system bars (network/battery/clock/nav), & keep screen on for video
+    LaunchedEffect(item.id, isAudio, controlsVisible) {
         val activity = context as? Activity ?: return@LaunchedEffect
+        val window = activity.window
+        val insetsController = WindowCompat.getInsetsController(window, hostView)
         if (!isAudio) {
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val attrs = window.attributes
+                attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                window.attributes = attrs
+            }
+            insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            insetsController.hide(WindowInsetsCompat.Type.systemBars())
         } else {
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val attrs = window.attributes
+                attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                window.attributes = attrs
+            }
+            insetsController.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
             val activity = context as? Activity
-            val attrs = activity?.window?.attributes
-            if (attrs != null) {
+            val window = activity?.window
+            if (window != null) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                val attrs = window.attributes
                 attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-                activity.window.attributes = attrs
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                }
+                window.attributes = attrs
+                WindowCompat.getInsetsController(window, hostView).show(WindowInsetsCompat.Type.systemBars())
             }
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
@@ -413,72 +458,116 @@ fun PlayerScreen(
                 onOpenSleepTimer = { activeSheet = PlayerSheetType.SLEEP_TIMER }
             )
         } else {
-            // Video Surface
+            val density = LocalDensity.current
+            val effectiveVideoAspect = remember(snapshot.videoWidth, snapshot.videoHeight, snapshot.videoPixelRatio, snapshot.isDemoVisualMode) {
+                if (!snapshot.isDemoVisualMode && snapshot.videoWidth > 0 && snapshot.videoHeight > 0) {
+                    ((snapshot.videoWidth.toFloat() * snapshot.videoPixelRatio) / snapshot.videoHeight.toFloat()).coerceIn(0.3f, 4.0f)
+                } else {
+                    16f / 9f
+                }
+            }
+            val screenAspect = (viewportWidthPx.toFloat() / viewportHeightPx.toFloat().coerceAtLeast(1f)).coerceIn(0.3f, 4.0f)
+            val fitToScreenScale = remember(effectiveVideoAspect, screenAspect) {
+                max(screenAspect / effectiveVideoAspect, effectiveVideoAspect / screenAspect).coerceIn(1.0f, 3.5f)
+            }
+            val videoContainerModifier = remember(aspectMode, viewportWidthPx, viewportHeightPx, density) {
+                when (aspectMode) {
+                    AspectMode.RATIO_16_9, AspectMode.RATIO_4_3 -> {
+                        val targetRatio = if (aspectMode == AspectMode.RATIO_16_9) 16f / 9f else 4f / 3f
+                        val vw = viewportWidthPx.toFloat()
+                        val vh = viewportHeightPx.toFloat().coerceAtLeast(1f)
+                        val (bw, bh) = if (vw / vh > targetRatio) {
+                            (vh * targetRatio) to vh
+                        } else {
+                            vw to (vw / targetRatio)
+                        }
+                        with(density) {
+                            Modifier.size(width = bw.toDp(), height = bh.toDp())
+                        }
+                    }
+                    else -> Modifier.fillMaxSize()
+                }
+            }
+
+            // Video Surface (TextureView-backed so zoom, pan, mirror & exact aspect modes work smoothly)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = zoomLevel * (if (isMirrored) -1f else 1f)
-                        scaleY = zoomLevel
-                    }
+                    .clipToBounds(),
+                contentAlignment = Alignment.Center
             ) {
-                if (snapshot.isDemoVisualMode) {
-                    val resId = DemoMedia.drawableForName(item.drawableResName)
-                    if (resId != null) {
-                        Image(
-                            painter = painterResource(resId),
-                            contentDescription = item.title,
-                            contentScale = when (aspectMode) {
-                                AspectMode.FILL, AspectMode.CROP -> ContentScale.Crop
-                                else -> ContentScale.Fit
+                Box(
+                    modifier = videoContainerModifier
+                        .graphicsLayer {
+                            scaleX = zoomLevel * (if (isMirrored) -1f else 1f)
+                            scaleY = zoomLevel
+                            translationX = panX
+                            translationY = panY
+                        }
+                ) {
+                    if (snapshot.isDemoVisualMode) {
+                        val resId = DemoMedia.drawableForName(item.drawableResName)
+                        if (resId != null) {
+                            Image(
+                                painter = painterResource(resId),
+                                contentDescription = item.title,
+                                contentScale = when (aspectMode) {
+                                    AspectMode.FIT -> ContentScale.Fit
+                                    AspectMode.CROP -> ContentScale.Crop
+                                    AspectMode.FILL, AspectMode.RATIO_16_9, AspectMode.RATIO_4_3 -> ContentScale.FillBounds
+                                },
+                                colorFilter = colorMatrixFilter,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else {
+                        AndroidView(
+                            factory = { ctx ->
+                                (LayoutInflater.from(ctx).inflate(R.layout.mx_video_player_view, null, false) as PlayerView).apply {
+                                    useController = false
+                                    layoutParams = FrameLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                    player = controller.playerOrNull
+                                }
                             },
-                            colorFilter = colorMatrixFilter,
+                            update = { view ->
+                                if (view.player !== controller.playerOrNull) {
+                                    view.player = controller.playerOrNull
+                                }
+                                val targetResize = when (aspectMode) {
+                                    AspectMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    AspectMode.CROP -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    AspectMode.FILL, AspectMode.RATIO_16_9, AspectMode.RATIO_4_3 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                                }
+                                if (view.resizeMode != targetResize) {
+                                    view.resizeMode = targetResize
+                                    view.requestLayout()
+                                    view.findViewById<View?>(androidx.media3.ui.R.id.exo_content_frame)?.requestLayout()
+                                }
+                            },
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                } else {
-                    AndroidView(
-                        factory = { ctx ->
-                            PlayerView(ctx).apply {
-                                useController = false
-                                layoutParams = FrameLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                )
-                                player = controller.playerOrNull
-                            }
-                        },
-                        update = { view ->
-                            if (view.player !== controller.playerOrNull) {
-                                view.player = controller.playerOrNull
-                            }
-                            view.resizeMode = when (aspectMode) {
-                                AspectMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                AspectMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                                AspectMode.CROP -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                AspectMode.RATIO_16_9, AspectMode.RATIO_4_3 -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
 
-                // Software color grading / dim overlay for video
-                if (pictureSettings.profile != VideoColorProfile.STANDARD || pictureSettings.brightness < 0.99f) {
-                    val tint = when (pictureSettings.profile) {
-                        VideoColorProfile.CINEMA -> MxAmber.copy(alpha = 0.08f)
-                        VideoColorProfile.NIGHT -> Color(0x26FF9800)
-                        VideoColorProfile.NOIR -> Color(0x33000000)
-                        VideoColorProfile.VIVID -> MxCyan.copy(alpha = 0.05f)
-                        VideoColorProfile.STANDARD -> Color.Transparent
+                    // Software color grading / dim overlay for video
+                    if (pictureSettings.profile != VideoColorProfile.STANDARD || pictureSettings.brightness < 0.99f) {
+                        val tint = when (pictureSettings.profile) {
+                            VideoColorProfile.CINEMA -> MxAmber.copy(alpha = 0.08f)
+                            VideoColorProfile.NIGHT -> Color(0x26FF9800)
+                            VideoColorProfile.NOIR -> Color(0x33000000)
+                            VideoColorProfile.VIVID -> MxCyan.copy(alpha = 0.05f)
+                            VideoColorProfile.STANDARD -> Color.Transparent
+                        }
+                        val dimAlpha = (1f - pictureSettings.brightness).coerceIn(0f, 0.7f)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(tint)
+                                .background(Color.Black.copy(alpha = dimAlpha))
+                        )
                     }
-                    val dimAlpha = (1f - pictureSettings.brightness).coerceIn(0f, 0.7f)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(tint)
-                            .background(Color.Black.copy(alpha = dimAlpha))
-                    )
                 }
             }
 
@@ -495,9 +584,50 @@ fun PlayerScreen(
             val currentViewportWidth by rememberUpdatedState(viewportWidthPx)
             val currentViewportHeight by rememberUpdatedState(viewportHeightPx)
 
+            val currentZoom by rememberUpdatedState(zoomLevel)
+            val currentPanX by rememberUpdatedState(panX)
+            val currentPanY by rememberUpdatedState(panY)
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .pointerInput(lockMode) {
+                        if (lockMode != LockMode.NONE) return@pointerInput
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var didPinch = false
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount >= 2) {
+                                    didPinch = true
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    val vw = currentViewportWidth.toFloat().coerceAtLeast(320f)
+                                    val vh = currentViewportHeight.toFloat().coerceAtLeast(320f)
+                                    val nextZoom = (currentZoom * zoomChange).coerceIn(1.0f, 4.0f)
+                                    zoomLevel = nextZoom
+                                    if (nextZoom <= 1.03f) {
+                                        panX = 0f
+                                        panY = 0f
+                                    } else {
+                                        val maxPanX = ((nextZoom - 1f) * vw * 0.5f).coerceAtLeast(0f)
+                                        val maxPanY = ((nextZoom - 1f) * vh * 0.5f).coerceAtLeast(0f)
+                                        panX = (currentPanX + panChange.x).coerceIn(-maxPanX, maxPanX)
+                                        panY = (currentPanY + panChange.y).coerceIn(-maxPanY, maxPanY)
+                                    }
+                                    gestureHudText = if (nextZoom <= 1.03f) "Fit Screen (100%)" else "Zoom ${(nextZoom * 100f).roundToInt()}%"
+                                    activeDragHudMode = "zoom"
+                                    event.changes.forEach { it.consume() }
+                                }
+                            } while (event.changes.any { it.pressed })
+                            if (didPinch && currentZoom < 1.06f) {
+                                zoomLevel = 1.0f
+                                panX = 0f
+                                panY = 0f
+                            }
+                        }
+                    }
                     .pointerInput(lockMode, seekStepSec) {
                         detectTapGestures(
                             onTap = {
@@ -718,7 +848,7 @@ fun PlayerScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .statusBarsPadding()
+                        .displayCutoutPadding()
                         .padding(16.dp)
                 ) {
                     IconButton(
@@ -754,8 +884,7 @@ fun PlayerScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
+                        .displayCutoutPadding()
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     // Top Floating Glassmorphic Pill Card
@@ -921,6 +1050,29 @@ fun PlayerScreen(
                         }
                     }
 
+                    // Floating Reset Zoom Pill when manually zoomed in
+                    if (zoomLevel > 1.03f) {
+                        VideoHudPill(
+                            text = "Zoom ${(zoomLevel * 100f).roundToInt()}% · Reset",
+                            icon = Icons.Default.FitScreen,
+                            iconTint = MxAmber,
+                            backgroundColor = VideoHudGlassFill,
+                            borderColor = MxAmber.copy(alpha = 0.65f),
+                            textColor = MxAmberLight,
+                            onClick = {
+                                zoomLevel = 1.0f
+                                panX = 0f
+                                panY = 0f
+                                aspectMode = AspectMode.FIT
+                                gestureHudText = "Reset to Fit (100%)"
+                            },
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 66.dp)
+                                .testTag("player_reset_zoom_pill")
+                        )
+                    }
+
                     // Bottom Floating Glassmorphic Pill Card
                     Surface(
                         color = VideoHudGlassFill,
@@ -1049,17 +1201,13 @@ fun PlayerScreen(
                                     )
 
                                     VideoHudPill(
-                                        text = aspectMode.label,
-                                        icon = Icons.Default.ZoomIn,
+                                        text = if (zoomLevel > 1.03f) "${(zoomLevel * 100f).roundToInt()}%" else aspectMode.label,
+                                        icon = Icons.Default.AspectRatio,
                                         iconTint = MxAmber,
                                         backgroundColor = VideoAspectAmberFill,
                                         borderColor = MxAmber.copy(alpha = 0.65f),
                                         textColor = MxAmberLight,
-                                        onClick = {
-                                            val order = AspectMode.entries
-                                            aspectMode = order[(order.indexOf(aspectMode) + 1) % order.size]
-                                            gestureHudText = "Aspect: ${aspectMode.label}"
-                                        },
+                                        onClick = { activeSheet = PlayerSheetType.VIDEO_FIT },
                                         modifier = Modifier.testTag("player_aspect_btn")
                                     )
 
@@ -1104,24 +1252,38 @@ fun PlayerScreen(
 
                                     IconButton(
                                         onClick = {
-                                            aspectMode = if (aspectMode == AspectMode.CROP) AspectMode.FIT else AspectMode.CROP
-                                            gestureHudText = "Screen: ${aspectMode.label}"
+                                            val isZoomFitted = aspectMode == AspectMode.CROP && zoomLevel <= 1.03f
+                                            zoomLevel = 1.0f
+                                            panX = 0f
+                                            panY = 0f
+                                            if (isZoomFitted) {
+                                                aspectMode = AspectMode.FIT
+                                                gestureHudText = "Original Fit"
+                                            } else {
+                                                aspectMode = AspectMode.CROP
+                                                gestureHudText = "Zoom to Fit Screen"
+                                            }
                                         },
                                         modifier = Modifier.testTag("player_zoom_btn")
                                     ) {
+                                        val fitActive = aspectMode == AspectMode.CROP || zoomLevel > 1.03f
                                         Box(
                                             modifier = Modifier
                                                 .size(34.dp)
                                                 .clip(RoundedCornerShape(10.dp))
-                                                .background(VideoChipDarkFill)
-                                                .border(1.dp, VideoHudBorder, RoundedCornerShape(10.dp)),
+                                                .background(if (fitActive) VideoAspectAmberFill else VideoChipDarkFill)
+                                                .border(
+                                                    1.dp,
+                                                    if (fitActive) MxAmber.copy(alpha = 0.7f) else VideoHudBorder,
+                                                    RoundedCornerShape(10.dp)
+                                                ),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Default.OpenInFull,
-                                                contentDescription = "Toggle Fill Screen",
-                                                tint = if (aspectMode == AspectMode.CROP) MxAmber else Color.White,
-                                                modifier = Modifier.size(16.dp)
+                                                imageVector = Icons.Default.FitScreen,
+                                                contentDescription = "Zoom video to fit screen",
+                                                tint = if (fitActive) MxAmber else Color.White,
+                                                modifier = Modifier.size(17.dp)
                                             )
                                         }
                                     }
@@ -1234,9 +1396,56 @@ fun PlayerScreen(
                     onToggleMute = { isMuted = !isMuted }
                 )
 
+                PlayerSheetType.VIDEO_FIT -> {
+                    val effectiveVideoAspect = if (!snapshot.isDemoVisualMode && snapshot.videoWidth > 0 && snapshot.videoHeight > 0) {
+                        ((snapshot.videoWidth.toFloat() * snapshot.videoPixelRatio) / snapshot.videoHeight.toFloat()).coerceIn(0.3f, 4.0f)
+                    } else {
+                        16f / 9f
+                    }
+                    val screenAspect = (viewportWidthPx.toFloat() / viewportHeightPx.toFloat().coerceAtLeast(1f)).coerceIn(0.3f, 4.0f)
+                    val fitToScreenScale = max(screenAspect / effectiveVideoAspect, effectiveVideoAspect / screenAspect).coerceIn(1.0f, 3.5f)
+                    VideoFitAndZoomSheet(
+                        aspectMode = aspectMode,
+                        zoomLevel = zoomLevel,
+                        fitToScreenScale = fitToScreenScale,
+                        onSelectAspect = { mode ->
+                            aspectMode = mode
+                            zoomLevel = 1.0f
+                            panX = 0f
+                            panY = 0f
+                            gestureHudText = "Screen: ${mode.label}"
+                        },
+                        onZoomToFitScreen = {
+                            aspectMode = AspectMode.CROP
+                            zoomLevel = 1.0f
+                            panX = 0f
+                            panY = 0f
+                            gestureHudText = "Zoom to Fit Screen"
+                            activeSheet = PlayerSheetType.NONE
+                        },
+                        onSetZoom = { next ->
+                            val clamped = next.coerceIn(1.0f, 4.0f)
+                            zoomLevel = clamped
+                            if (clamped <= 1.03f) {
+                                panX = 0f
+                                panY = 0f
+                            }
+                            gestureHudText = "Zoom ${(clamped * 100f).roundToInt()}%"
+                        },
+                        onResetAll = {
+                            aspectMode = AspectMode.FIT
+                            zoomLevel = 1.0f
+                            panX = 0f
+                            panY = 0f
+                            gestureHudText = "Original Fit (100%)"
+                        }
+                    )
+                }
+
                 PlayerSheetType.MORE_TOOLS -> MoreToolsSheet(
                     decoderMode = decoderMode,
-                    zoomLevel = zoomLevel,
+                    aspectLabel = if (zoomLevel > 1.03f) "${(zoomLevel * 100f).roundToInt()}%" else aspectMode.label,
+                    zoomActive = aspectMode != AspectMode.FIT || zoomLevel > 1.03f,
                     isMirrored = isMirrored,
                     abActive = abPointA != null,
                     hasBookmarks = item.bookmarks.isNotEmpty(),
@@ -1251,16 +1460,7 @@ fun PlayerScreen(
                         activeSheet = PlayerSheetType.NONE
                         onRequestPip()
                     },
-                    onCycleZoom = {
-                        val nextZoom = when {
-                            zoomLevel < 1.2f -> 1.25f
-                            zoomLevel < 1.45f -> 1.5f
-                            zoomLevel < 1.95f -> 2.0f
-                            else -> 1.0f
-                        }
-                        zoomLevel = nextZoom
-                        gestureHudText = "Zoom ${nextZoom}x"
-                    },
+                    onOpenFitZoom = { activeSheet = PlayerSheetType.VIDEO_FIT },
                     onToggleMirror = {
                         isMirrored = !isMirrored
                         gestureHudText = if (isMirrored) "Mirror Flip ON" else "Mirror Flip OFF"
@@ -1345,9 +1545,138 @@ private fun VideoHudPill(
 }
 
 @Composable
+private fun VideoFitAndZoomSheet(
+    aspectMode: AspectMode,
+    zoomLevel: Float,
+    fitToScreenScale: Float,
+    onSelectAspect: (AspectMode) -> Unit,
+    onZoomToFitScreen: () -> Unit,
+    onSetZoom: (Float) -> Unit,
+    onResetAll: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .padding(horizontal = 20.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Video Fit & Zoom", style = MaterialTheme.typography.titleMedium, color = MxTextPrimary)
+            OutlinedButton(
+                onClick = onResetAll,
+                modifier = Modifier.testTag("fit_sheet_reset_btn")
+            ) {
+                Text("Reset")
+            }
+        }
+
+        Button(
+            onClick = onZoomToFitScreen,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MxAmber,
+                contentColor = MxSlateDark
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("fit_sheet_zoom_to_fit_btn")
+        ) {
+            Icon(Icons.Default.FitScreen, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "Zoom to Fit Screen (${(fitToScreenScale * 100f).roundToInt()}%)",
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        Text("Screen Aspect Mode", style = MaterialTheme.typography.labelLarge, color = MxTextSecondary)
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val modeDescs = listOf(
+                AspectMode.FIT to "Original",
+                AspectMode.CROP to "Fill · Crop",
+                AspectMode.FILL to "Stretch",
+                AspectMode.RATIO_16_9 to "Wide",
+                AspectMode.RATIO_4_3 to "Classic"
+            )
+            modeDescs.forEach { (mode, desc) ->
+                val selected = aspectMode == mode && zoomLevel <= 1.03f
+                Surface(
+                    onClick = { onSelectAspect(mode) },
+                    color = if (selected) MxAmber.copy(alpha = 0.2f) else MxSurface2,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, if (selected) MxAmber else VideoHudBorder),
+                    modifier = Modifier.testTag("fit_mode_${mode.name.lowercase()}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = mode.label,
+                            color = if (selected) MxAmberLight else MxTextPrimary,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = desc,
+                            color = MxTextSecondary,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Manual Zoom", style = MaterialTheme.typography.labelLarge, color = MxTextSecondary)
+            Text(
+                text = "${(zoomLevel * 100f).roundToInt()}%",
+                color = MxAmberLight,
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Slider(
+            value = zoomLevel.coerceIn(1.0f, 4.0f),
+            onValueChange = onSetZoom,
+            valueRange = 1.0f..4.0f,
+            modifier = Modifier.testTag("fit_sheet_zoom_slider")
+        )
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(1.0f to "100%", 1.15f to "115%", 1.33f to "133%", 1.5f to "150%", 2.0f to "200%").forEach { (valScale, label) ->
+                FilterChip(
+                    selected = kotlin.math.abs(zoomLevel - valScale) < 0.04f,
+                    onClick = { onSetZoom(valScale) },
+                    label = { Text(label) }
+                )
+            }
+        }
+        Text(
+            text = "Tip: Pinch with two fingers directly on the video to zoom & pan freely.",
+            color = MxTextMuted,
+            style = MaterialTheme.typography.bodySmall
+        )
+    }
+}
+
+@Composable
 private fun MoreToolsSheet(
     decoderMode: DecoderMode,
-    zoomLevel: Float,
+    aspectLabel: String,
+    zoomActive: Boolean,
     isMirrored: Boolean,
     abActive: Boolean,
     hasBookmarks: Boolean,
@@ -1356,7 +1685,7 @@ private fun MoreToolsSheet(
     backgroundPlayEnabled: Boolean,
     onLock: () -> Unit,
     onPip: () -> Unit,
-    onCycleZoom: () -> Unit,
+    onOpenFitZoom: () -> Unit,
     onToggleMirror: () -> Unit,
     onToggleAbLoop: () -> Unit,
     onCycleDecoder: () -> Unit,
@@ -1378,7 +1707,7 @@ private fun MoreToolsSheet(
             MoreToolTile("PiP Window", Icons.Default.PictureInPictureAlt, false, onPip, Modifier.weight(1f).testTag("player_pip_btn"))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            MoreToolTile("Zoom (${zoomLevel}x)", Icons.Default.ZoomIn, zoomLevel > 1.01f, onCycleZoom, Modifier.weight(1f))
+            MoreToolTile("Fit & Zoom ($aspectLabel)", Icons.Default.FitScreen, zoomActive, onOpenFitZoom, Modifier.weight(1f).testTag("player_fit_zoom_tile"))
             MoreToolTile("Mirror Flip", Icons.Default.Flip, isMirrored, onToggleMirror, Modifier.weight(1f).testTag("player_mirror_btn"))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {

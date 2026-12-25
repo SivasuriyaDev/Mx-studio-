@@ -210,10 +210,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         playerController.applyDsp(loaded.dspState, 100)
         ensureMediaSessionConnected()
         startProgressTicker()
-        if (!loaded.connectedTreeUri.isNullOrBlank()) {
-            // Auto-scan persisted storage folder silently in background on startup
-            scanConnectedSafFolder(Uri.parse(loaded.connectedTreeUri), silent = true)
-        }
+        // Auto-detect all accessible videos & songs (persisted folders, MediaStore, and app storage) silently on launch
+        scanAllAccessibleMedia(
+            extraTreeUri = loaded.connectedTreeUri?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) },
+            silent = true
+        )
         loadLiveTv(forceRefresh = false)
         loadMoviesHome(forceRefresh = false)
     }
@@ -766,35 +767,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         promptPrefs.edit().putBoolean("storage_prompt_dismissed", true).apply()
         _uiState.update { it.copy(showStoragePermissionPrompt = false) }
         updatePersisted { it.copy(connectedTreeUri = treeUri.toString()) }
-        scanConnectedSafFolder(treeUri, silent = false)
+        scanAllAccessibleMedia(extraTreeUri = treeUri, silent = false)
     }
 
     fun rescanConnectedFolder() {
         val raw = _uiState.value.persisted.connectedTreeUri
-        if (raw.isNullOrBlank()) {
-            showToast("Connect a folder first")
-            return
-        }
-        scanConnectedSafFolder(Uri.parse(raw), silent = false)
+        scanAllAccessibleMedia(
+            extraTreeUri = raw?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) },
+            silent = false
+        )
     }
 
-    private fun scanConnectedSafFolder(treeUri: Uri, silent: Boolean = false) {
+    private fun scanAllAccessibleMedia(extraTreeUri: Uri? = null, silent: Boolean = false) {
         viewModelScope.launch {
             if (!silent) {
-                _uiState.update { it.copy(scanningStorage = true, scanStatusText = "Scanning folders & media metadata...") }
+                _uiState.update { it.copy(scanningStorage = true, scanStatusText = "Auto-detecting videos & songs...") }
             }
-            val scanned = SafMediaScanner.scanFolderTree(appContext, treeUri)
+            val scanned = SafMediaScanner.scanAllAccessibleMedia(appContext, extraTreeUri)
             if (scanned.isNotEmpty()) {
                 val before = _uiState.value.persisted.libraryItems.size
                 mergeImportedItems(scanned)
                 val addedCount = (_uiState.value.persisted.libraryItems.size - before).coerceAtLeast(0)
                 if (!silent) {
-                    showToast("Indexed ${scanned.size} media files from storage")
+                    showToast("Detected ${scanned.size} video & audio file(s)")
                 } else if (addedCount > 0) {
-                    showToast("Auto-scanned $addedCount new media file(s)")
+                    showToast("Auto-detected $addedCount new media file(s)")
                 }
             } else if (!silent) {
-                showToast("No video or audio files found in selected folder")
+                showToast("No videos or songs found yet — connect your media folder")
             }
             if (!silent) {
                 _uiState.update { it.copy(scanningStorage = false, scanStatusText = null) }

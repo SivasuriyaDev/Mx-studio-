@@ -21,8 +21,8 @@ enum class DecoderMode(val label: String) {
 @Serializable
 enum class AspectMode(val label: String) {
     FIT("FIT"),
-    FILL("FILL"),
-    CROP("CROP"),
+    CROP("ZOOM FIT"),
+    FILL("STRETCH"),
     RATIO_16_9("16:9"),
     RATIO_4_3("4:3")
 }

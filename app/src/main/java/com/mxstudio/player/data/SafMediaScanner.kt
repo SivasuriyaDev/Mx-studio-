@@ -3,6 +3,8 @@ package com.mxstudio.player.data
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
 import com.mxstudio.player.model.MediaItem
@@ -11,6 +13,7 @@ import com.mxstudio.player.model.SubtitleTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -32,6 +35,159 @@ object SafMediaScanner {
 
     private val SUBTITLE_EXTS = setOf("srt", "vtt", "ass", "ssa", "sub")
 
+    private val SKIP_DIRS = setOf("android", "thumbnails", ".thumbnails", "cache", "lost.dir")
+
+    suspend fun scanAllAccessibleMedia(
+        context: Context,
+        extraTreeUri: Uri? = null
+    ): List<MediaItem> = withContext(Dispatchers.IO) {
+        val byId = LinkedHashMap<String, MediaItem>()
+
+        // 1. Scan all persisted SAF folders (supports multiple connected folders automatically)
+        val persistedUris = buildSet {
+            extraTreeUri?.let { add(it) }
+            runCatching {
+                context.contentResolver.persistedUriPermissions
+                    .filter { it.isReadPermission }
+                    .forEach { add(it.uri) }
+            }
+        }
+        for (treeUri in persistedUris) {
+            if (treeUri.toString().contains("/tree/")) {
+                runCatching { scanFolderTree(context, treeUri) }.getOrNull().orEmpty().forEach { item ->
+                    byId.putIfAbsent(item.id, item)
+                }
+            }
+        }
+
+        // 2. Auto-detect any app-accessible MediaStore videos & audio (zero prohibited permissions)
+        runCatching { scanAccessibleMediaStore(context) }.getOrNull().orEmpty().forEach { item ->
+            byId.putIfAbsent(item.id, item)
+        }
+
+        // 3. Auto-detect media saved inside app-owned Movies / Music / Downloads directories
+        runCatching { scanAppOwnedDirectories(context) }.getOrNull().orEmpty().forEach { item ->
+            byId.putIfAbsent(item.id, item)
+        }
+
+        byId.values.toList()
+    }
+
+    private fun scanAccessibleMediaStore(context: Context): List<MediaItem> {
+        val out = mutableListOf<MediaItem>()
+        val df = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+
+        fun queryCollection(collection: Uri, kind: MediaKind) {
+            val proj = arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.TITLE,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.DATE_MODIFIED,
+                MediaStore.MediaColumns.DURATION
+            )
+            runCatching {
+                context.contentResolver.query(
+                    collection,
+                    proj,
+                    null,
+                    null,
+                    "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                    val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val titleCol = cursor.getColumnIndex(MediaStore.MediaColumns.TITLE)
+                    val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                    val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                    val durCol = cursor.getColumnIndex(MediaStore.MediaColumns.DURATION)
+                    var count = 0
+                    while (cursor.moveToNext() && count < 400) {
+                        val rowId = if (idCol >= 0) cursor.getLong(idCol) else continue
+                        val contentUri = Uri.withAppendedPath(collection, rowId.toString())
+                        val filename = (if (nameCol >= 0) cursor.getString(nameCol) else null)
+                            ?.takeIf { it.isNotBlank() } ?: "media_$rowId"
+                        val rawTitle = (if (titleCol >= 0) cursor.getString(titleCol) else null)
+                            ?.takeIf { it.isNotBlank() } ?: filename.substringBeforeLast('.')
+                        val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                        val modSec = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
+                        val durMs = if (durCol >= 0) cursor.getLong(durCol) else 0L
+                        val extUp = filename.substringAfterLast('.', if (kind == MediaKind.AUDIO) "AUDIO" else "VIDEO")
+                            .uppercase(Locale.US)
+                        val uriStr = contentUri.toString()
+                        out.add(
+                            MediaItem(
+                                id = "ms_${kind.name.lowercase(Locale.US)}_$rowId",
+                                title = rawTitle,
+                                filename = filename,
+                                folder = if (kind == MediaKind.AUDIO) "Device Music" else "Device Videos",
+                                kind = kind,
+                                durationSec = (durMs / 1000.0).roundToInt().coerceAtLeast(0),
+                                sizeBytes = size,
+                                resolution = if (kind == MediaKind.AUDIO) "$extUp Audio" else "Local $extUp",
+                                codec = extUp,
+                                dateAdded = df.format(Date(if (modSec > 0L) modSec * 1000L else System.currentTimeMillis())),
+                                sourceUrl = uriStr,
+                                isLocalImport = true,
+                                audioTracks = listOf(if (kind == MediaKind.AUDIO) "Stereo ($extUp)" else "Default ($extUp)")
+                            )
+                        )
+                        count++
+                    }
+                }
+            }
+        }
+
+        queryCollection(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, MediaKind.VIDEO)
+        queryCollection(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, MediaKind.AUDIO)
+        return out
+    }
+
+    private fun scanAppOwnedDirectories(context: Context): List<MediaItem> {
+        val dirs = listOfNotNull(
+            context.getExternalFilesDir(Environment.DIRECTORY_MOVIES),
+            context.getExternalFilesDir(Environment.DIRECTORY_MUSIC),
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+            context.getExternalFilesDir(Environment.DIRECTORY_PODCASTS),
+            File(context.filesDir, "downloads")
+        )
+        val out = mutableListOf<MediaItem>()
+        val df = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+
+        fun walk(dir: File, depth: Int) {
+            if (depth > 5 || out.size >= 300 || !dir.isDirectory) return
+            val children = dir.listFiles() ?: return
+            for (f in children) {
+                if (f.name.startsWith(".")) continue
+                if (f.isDirectory) {
+                    walk(f, depth + 1)
+                } else if (f.isFile) {
+                    val ext = f.extension.lowercase(Locale.US)
+                    val kind = when {
+                        ext in AUDIO_EXTS -> MediaKind.AUDIO
+                        ext in VIDEO_EXTS -> MediaKind.VIDEO
+                        else -> continue
+                    }
+                    val uri = Uri.fromFile(f)
+                    out.add(
+                        buildMediaItem(
+                            context = context,
+                            uri = uri,
+                            filename = f.name,
+                            folder = f.parentFile?.name ?: "Downloads",
+                            kind = kind,
+                            sizeBytes = f.length(),
+                            dateAdded = df.format(Date(f.lastModified().takeIf { it > 0 } ?: System.currentTimeMillis())),
+                            sidecarSubtitles = emptyList()
+                        )
+                    )
+                }
+            }
+        }
+
+        dirs.forEach { walk(it, 0) }
+        return out
+    }
+
     suspend fun scanFolderTree(context: Context, treeUri: Uri): List<MediaItem> = withContext(Dispatchers.IO) {
         val root = DocumentFile.fromTreeUri(context, treeUri) ?: return@withContext emptyList()
         val found = mutableListOf<MediaItem>()
@@ -47,7 +203,7 @@ object SafMediaScanner {
         depth: Int,
         out: MutableList<MediaItem>
     ) {
-        if (depth > 6 || out.size >= 800) return
+        if (depth > 8 || out.size >= 1500) return
         val children = runCatching { dir.listFiles() }.getOrNull() ?: return
         val subtitleFiles = mutableListOf<Pair<String, Uri>>()
         val mediaDocs = mutableListOf<DocumentFile>()
@@ -56,6 +212,7 @@ object SafMediaScanner {
             val name = child.name ?: continue
             if (name.startsWith(".")) continue
             if (child.isDirectory) {
+                if (name.lowercase(Locale.US) in SKIP_DIRS) continue
                 scanDirectoryRecursive(context, child, name, depth + 1, out)
             } else if (child.isFile) {
                 val ext = name.substringAfterLast('.', "").lowercase(Locale.US)

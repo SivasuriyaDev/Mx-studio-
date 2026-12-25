@@ -448,15 +448,15 @@ private fun MxStudioRoot(
             )
         }
 
-        // First-launch Storage Access & Auto-Scan Prompt (Android persistent SAF folder permission)
+        // First-launch Media Folder Auto-Scan Prompt (Play-Policy compliant persistent SAF access)
         if (uiState.showStoragePermissionPrompt && uiState.activePlayerRequest == null) {
             AlertDialog(
                 onDismissRequest = viewModel::dismissStoragePermissionPrompt,
                 containerColor = MxSurface1,
-                title = { Text("Grant Storage Access", color = MxTextPrimary) },
+                title = { Text("Auto-Detect Media Folders", color = MxTextPrimary) },
                 text = {
                     Text(
-                        text = "Allow MX Studio to access your media folder once so it can automatically scan and organize your videos, music, and subtitles every time you open the app.",
+                        text = "Android protects your storage from automatic full-disk scans. Choose your media folder once (e.g. Movies, Music, or Download) and MX Studio will automatically detect all videos, songs, and subtitles inside it on every launch.",
                         color = MxTextSecondary
                     )
                 },
@@ -464,13 +464,18 @@ private fun MxStudioRoot(
                     Button(
                         onClick = {
                             viewModel.dismissStoragePermissionPrompt()
-                            startupSafTreeLauncher.launch(null)
+                            val rootHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                Uri.parse("content://com.android.externalstorage.documents/document/primary%3A")
+                            } else {
+                                null
+                            }
+                            startupSafTreeLauncher.launch(rootHint)
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MxAmberLight,
                             contentColor = MxCanvas
                         )
-                    ) { Text("Allow & Scan") }
+                    ) { Text("Choose Media Folder") }
                 },
                 dismissButton = {
                     TextButton(onClick = viewModel::dismissStoragePermissionPrompt) {
