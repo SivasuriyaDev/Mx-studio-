@@ -3,6 +3,7 @@ package com.mxstudio.player.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,8 +63,13 @@ import coil.compose.AsyncImage
 import com.mxstudio.player.model.LiveTvChannel
 import com.mxstudio.player.model.LiveTvPresets
 import com.mxstudio.player.ui.MxUiState
+import com.mxstudio.player.ui.components.MxPillSearchBar
+import com.mxstudio.player.ui.components.MxStudioHeader
+import com.mxstudio.player.ui.components.studioTopGlow
+import com.mxstudio.player.ui.theme.JetBrainsMonoFamily
 import com.mxstudio.player.ui.theme.MxAmber
 import com.mxstudio.player.ui.theme.MxBorder
+import com.mxstudio.player.ui.theme.MxBorderStrong
 import com.mxstudio.player.ui.theme.MxCanvas
 import com.mxstudio.player.ui.theme.MxCyan
 import com.mxstudio.player.ui.theme.MxEmerald
@@ -84,17 +91,23 @@ fun LiveTvScreen(
     onToggleFavorite: (String) -> Unit,
     onRefresh: (Boolean, String?) -> Unit
 ) {
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf("All") }
-    var selectedQuality by remember { mutableStateOf("All") }
-    var tamilOnly by remember { mutableStateOf(true) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectedCategory by rememberSaveable { mutableStateOf("All") }
+    var selectedQuality by rememberSaveable { mutableStateOf("All") }
+    var tamilOnly by rememberSaveable { mutableStateOf(true) }
     var showSourceSheet by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = searchQuery.isNotBlank() || selectedCategory != "All") {
-        if (searchQuery.isNotBlank()) {
-            searchQuery = ""
-        } else {
-            selectedCategory = "All"
+    BackHandler(
+        enabled = searchQuery.isNotBlank() ||
+            selectedCategory != "All" ||
+            selectedQuality != "All" ||
+            !tamilOnly
+    ) {
+        when {
+            searchQuery.isNotBlank() -> searchQuery = ""
+            selectedQuality != "All" -> selectedQuality = "All"
+            selectedCategory != "All" -> selectedCategory = "All"
+            !tamilOnly -> tamilOnly = true
         }
     }
 
@@ -145,79 +158,86 @@ fun LiveTvScreen(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(bottom = 96.dp),
+        contentPadding = PaddingValues(bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
             .fillMaxSize()
             .background(MxCanvas)
+            .studioTopGlow(MxCyan, strength = 0.14f)
     ) {
         item(key = "livetv_header") {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Header
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Surface(color = MxRose, shape = CircleShape, modifier = Modifier.size(8.dp)) {}
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "Live TV Studio",
-                                color = MxTextPrimary,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
+                MxStudioHeader(
+                    title = "Live TV",
+                    eyebrow = "LIVE BROADCAST  ·  HLS / DASH",
+                    subtitlePrefix = "${filteredChannels.size} channels",
+                    subtitleHighlight = if (tamilOnly) "Tamil Live" else "All Global",
+                    accentColor = MxCyan,
+                    trailing = {
+                        IconButton(
+                            onClick = { showSourceSheet = true },
+                            modifier = Modifier.testTag("livetv_sources_button")
+                        ) {
+                            Surface(
+                                color = MxSurface2,
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, MxCyan.copy(alpha = 0.35f)),
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Filled.SettingsInputAntenna,
+                                        contentDescription = "Playlist sources",
+                                        tint = MxCyan,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
                         }
-                        Text(
-                            text = "${filteredChannels.size} channels live · HLS / ClearKey DASH",
-                            color = MxTextMuted,
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                        IconButton(
+                            onClick = { onRefresh(true, null) },
+                            modifier = Modifier.testTag("livetv_refresh_button")
+                        ) {
+                            Surface(
+                                color = MxSurface2,
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, MxAmber.copy(alpha = 0.35f)),
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Filled.Refresh,
+                                        contentDescription = "Refresh channels",
+                                        tint = MxAmber,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
-                    IconButton(
-                        onClick = { showSourceSheet = true },
-                        modifier = Modifier.testTag("livetv_sources_button")
-                    ) {
-                        Icon(Icons.Filled.SettingsInputAntenna, contentDescription = "Playlist sources", tint = MxCyan)
-                    }
-                    IconButton(
-                        onClick = { onRefresh(true, null) },
-                        modifier = Modifier.testTag("livetv_refresh_button")
-                    ) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh channels", tint = MxAmber)
-                    }
-                }
+                )
 
                 if (uiState.liveTvLoading) {
                     LinearProgressIndicator(
-                        color = MxAmber,
+                        color = MxCyan,
                         trackColor = MxSurface2,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
                     )
                 }
 
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search TV channel, news, sports, cinema...") },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = MxTextMuted) },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Filled.Close, contentDescription = "Clear", tint = MxTextMuted)
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .testTag("livetv_search_input")
+                Spacer(Modifier.height(4.dp))
+
+                MxPillSearchBar(
+                    query = searchQuery,
+                    placeholder = "Search TV channel, news, sports, cinema...",
+                    onQueryChange = { searchQuery = it },
+                    testTag = "livetv_search_input",
+                    accentColor = MxCyan
                 )
+
+                Spacer(Modifier.height(8.dp))
 
                 // Language + Quality Filter Row
                 LazyRow(
@@ -281,16 +301,31 @@ fun LiveTvScreen(
 
         if (filteredChannels.isEmpty()) {
             item(key = "livetv_empty") {
-                Box(
+                Surface(
+                    color = MxSurface1,
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, MxBorder),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 48.dp, horizontal = 16.dp),
-                    contentAlignment = Alignment.Center
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Filled.LiveTv, contentDescription = null, tint = MxTextMuted, modifier = Modifier.size(48.dp))
-                        Spacer(Modifier.height(8.dp))
-                        Text("No channels found for current filters", color = MxTextMuted)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 32.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(CircleShape)
+                                .background(MxCyan.copy(alpha = 0.14f))
+                        ) {
+                            Icon(Icons.Filled.LiveTv, contentDescription = null, tint = MxCyan, modifier = Modifier.size(28.dp))
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Text("No live channels found", color = MxTextPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        Text("Try switching language, quality, or search query.", color = MxTextMuted, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -375,8 +410,8 @@ private fun LiveTvChannelRow(
 ) {
     Surface(
         color = MxSurface1,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, MxBorder),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MxBorderStrong),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onPlay)
@@ -388,9 +423,10 @@ private fun LiveTvChannelRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(54.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MxSurface2),
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(if (!channel.logoUrl.isNullOrBlank()) Color(0xFFF3F6FB) else MxSurface2)
+                    .border(1.dp, MxBorderStrong, RoundedCornerShape(13.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 if (!channel.logoUrl.isNullOrBlank()) {
@@ -401,7 +437,7 @@ private fun LiveTvChannelRow(
                         modifier = Modifier.fillMaxSize().padding(6.dp)
                     )
                 } else {
-                    Icon(Icons.Filled.LiveTv, contentDescription = channel.name, tint = MxAmber)
+                    Icon(Icons.Filled.LiveTv, contentDescription = channel.name, tint = MxCyan, modifier = Modifier.size(24.dp))
                 }
             }
             Spacer(Modifier.width(12.dp))
@@ -410,18 +446,38 @@ private fun LiveTvChannelRow(
                     text = channel.name,
                     color = MxTextPrimary,
                     style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(2.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(color = MxAmber.copy(alpha = 0.14f), shape = RoundedCornerShape(4.dp)) {
-                        Text(
-                            text = channel.quality ?: "HD",
-                            color = MxAmber,
-                            style = MaterialTheme.typography.labelSmall,
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = MxRose.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(5.dp),
+                        border = BorderStroke(1.dp, MxRose.copy(alpha = 0.4f))
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                        )
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(MxRose)
+                            )
+                            Text(
+                                text = channel.quality ?: "LIVE",
+                                color = MxTextPrimary,
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
                     }
                     Text(
                         text = listOfNotNull(channel.group, channel.sourceLabel).joinToString(" · "),
@@ -440,7 +496,15 @@ private fun LiveTvChannelRow(
                 )
             }
             IconButton(onClick = onPlay) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = "Watch ${channel.name}", tint = MxCyan)
+                Surface(
+                    color = MxCyan.copy(alpha = 0.14f),
+                    shape = CircleShape,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = "Watch ${channel.name}", tint = MxCyan, modifier = Modifier.size(19.dp))
+                    }
+                }
             }
         }
     }

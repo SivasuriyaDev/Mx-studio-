@@ -1,6 +1,9 @@
 package com.mxstudio.player.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -60,6 +63,7 @@ import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,11 +79,14 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.mxstudio.player.model.MovieCatalogItem
 import com.mxstudio.player.ui.MxUiState
+import com.mxstudio.player.ui.components.MxStudioHeader
+import com.mxstudio.player.ui.components.studioTopGlow
 import com.mxstudio.player.ui.theme.JetBrainsMonoFamily
 import com.mxstudio.player.ui.theme.ManropeFontFamily
 import com.mxstudio.player.ui.theme.MxAmber
 import com.mxstudio.player.ui.theme.MxAmberLight
 import com.mxstudio.player.ui.theme.MxBorder
+import com.mxstudio.player.ui.theme.MxBorderStrong
 import com.mxstudio.player.ui.theme.MxCanvas
 import com.mxstudio.player.ui.theme.MxCyan
 import com.mxstudio.player.ui.theme.MxEmerald
@@ -139,29 +146,72 @@ fun MoviesScreen(
     onSyncDaily: () -> Unit,
     onQueryDatabase: (category: String, decade: String, genre: String, minRating: Double, sort: String, query: String, page: Int) -> Unit
 ) {
-    var explorerMode by remember { mutableStateOf(false) }
-    var activeDiscoverFilterId by remember { mutableStateOf("all") }
+    var explorerMode by rememberSaveable { mutableStateOf(false) }
+    var activeDiscoverFilterId by rememberSaveable { mutableStateOf("all") }
 
-    var dbCategory by remember { mutableStateOf("all") }
-    var dbDecade by remember { mutableStateOf("all") }
-    var dbGenre by remember { mutableStateOf("all") }
-    var dbMinRating by remember { mutableDoubleStateOf(0.0) }
-    var dbSort by remember { mutableStateOf("newest") }
-    var dbPage by remember { mutableIntStateOf(1) }
-    var dbFiltersExpanded by remember { mutableStateOf(false) }
+    var dbCategory by rememberSaveable { mutableStateOf("all") }
+    var dbDecade by rememberSaveable { mutableStateOf("all") }
+    var dbGenre by rememberSaveable { mutableStateOf("all") }
+    var dbMinRating by rememberSaveable { mutableDoubleStateOf(0.0) }
+    var dbSort by rememberSaveable { mutableStateOf("newest") }
+    var dbPage by rememberSaveable { mutableIntStateOf(1) }
+    var dbFiltersExpanded by rememberSaveable { mutableStateOf(false) }
 
     val activeQuickFilter = remember(activeDiscoverFilterId) {
         DISCOVER_QUICK_FILTERS.firstOrNull { it.id == activeDiscoverFilterId } ?: DISCOVER_QUICK_FILTERS.first()
     }
     val isDiscoverFiltered = !explorerMode && activeDiscoverFilterId != "all"
+    val activeDbFilterCount = remember(dbCategory, dbDecade, dbGenre, dbMinRating, dbSort) {
+        var c = 0
+        if (dbCategory != "all") c++
+        if (dbDecade != "all") c++
+        if (dbGenre != "all") c++
+        if (dbMinRating > 0.0) c++
+        if (dbSort != "newest") c++
+        c
+    }
 
     BackHandler(
-        enabled = uiState.movieSearchQuery.isNotBlank() || isDiscoverFiltered || explorerMode
+        enabled = dbFiltersExpanded ||
+            uiState.movieSearchQuery.isNotBlank() ||
+            isDiscoverFiltered ||
+            explorerMode
     ) {
         when {
-            uiState.movieSearchQuery.isNotBlank() -> onSearchMovies("")
-            isDiscoverFiltered -> activeDiscoverFilterId = "all"
-            explorerMode -> explorerMode = false
+            dbFiltersExpanded -> dbFiltersExpanded = false
+            uiState.movieSearchQuery.isNotBlank() -> {
+                onSearchMovies("")
+                if (explorerMode || isDiscoverFiltered) {
+                    dbPage = 1
+                    onQueryDatabase(
+                        if (isDiscoverFiltered) activeQuickFilter.category else dbCategory,
+                        if (isDiscoverFiltered) activeQuickFilter.decade else dbDecade,
+                        if (isDiscoverFiltered) activeQuickFilter.genre else dbGenre,
+                        if (isDiscoverFiltered) activeQuickFilter.minRating else dbMinRating,
+                        if (isDiscoverFiltered && dbSort == "newest" && activeQuickFilter.sort != "newest") activeQuickFilter.sort else dbSort,
+                        "",
+                        1
+                    )
+                }
+            }
+            (explorerMode || isDiscoverFiltered) && dbPage > 1 -> dbPage = 1
+            isDiscoverFiltered -> {
+                activeDiscoverFilterId = "all"
+                dbSort = "newest"
+                dbPage = 1
+            }
+            explorerMode && activeDbFilterCount > 0 -> {
+                dbCategory = "all"
+                dbDecade = "all"
+                dbGenre = "all"
+                dbMinRating = 0.0
+                dbSort = "newest"
+                dbPage = 1
+            }
+            explorerMode -> {
+                explorerMode = false
+                dbPage = 1
+            }
         }
     }
 
@@ -219,82 +269,47 @@ fun MoviesScreen(
         explorerMode = true
     }
 
-    val activeDbFilterCount = remember(dbCategory, dbDecade, dbGenre, dbMinRating, dbSort) {
-        var c = 0
-        if (dbCategory != "all") c++
-        if (dbDecade != "all") c++
-        if (dbGenre != "all") c++
-        if (dbMinRating > 0.0) c++
-        if (dbSort != "newest") c++
-        c
-    }
-
     @Composable
     fun MoviesHeaderBlock() {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Cinema Studio Header
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            val stats = uiState.moviesHome?.stats
+            val subPrefix = if (stats != null && stats.total > 0) {
+                "${stats.total} Titles · ${stats.tamilMovies} Tamil"
+            } else {
+                "Loading cinema catalog..."
+            }
+            val subHighlight = if (stats != null && stats.total > 0) {
+                "${stats.tamilSeries + stats.dubbedSeries} Series"
+            } else null
+            MxStudioHeader(
+                title = "Movies & Series",
+                eyebrow = "MX STUDIO  ·  CINEMA OTT",
+                subtitlePrefix = subPrefix,
+                subtitleHighlight = subHighlight,
+                accentColor = MxAmberLight,
+                trailing = {
+                    IconButton(
+                        onClick = onSyncDaily,
+                        enabled = !uiState.moviesSyncing,
+                        modifier = Modifier.testTag("movies_sync_button")
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(9.dp)
+                                .size(38.dp)
                                 .clip(CircleShape)
-                                .background(MxAmber)
-                        )
-                        Text(
-                            text = "Movies & Series OTT",
-                            color = MxTextPrimary,
-                            fontFamily = OutfitFontFamily,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    val stats = uiState.moviesHome?.stats
-                    val subText = if (stats != null && stats.total > 0) {
-                        "${stats.total} Titles · ${stats.tamilMovies} Tamil · ${stats.tamilSeries + stats.dubbedSeries} Series"
-                    } else {
-                        "Loading cinema catalog..."
-                    }
-                    Text(
-                        text = subText,
-                        color = MxTextSecondary,
-                        fontFamily = ManropeFontFamily,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                IconButton(
-                    onClick = onSyncDaily,
-                    enabled = !uiState.moviesSyncing,
-                    modifier = Modifier.testTag("movies_sync_button")
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(MxSurface1)
-                            .border(1.dp, MxBorder, CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (uiState.moviesSyncing) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MxAmber)
-                        } else {
-                            Icon(Icons.Filled.Sync, contentDescription = "Sync daily releases", tint = MxAmber, modifier = Modifier.size(20.dp))
+                                .background(MxSurface2)
+                                .border(1.dp, MxAmber.copy(alpha = 0.35f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (uiState.moviesSyncing) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MxAmber)
+                            } else {
+                                Icon(Icons.Filled.Sync, contentDescription = "Sync daily releases", tint = MxAmberLight, modifier = Modifier.size(19.dp))
+                            }
                         }
                     }
                 }
-            }
+            )
 
             // Mode Switcher & Collapsible Filters Toggle
             LazyRow(
@@ -601,6 +616,7 @@ fun MoviesScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MxCanvas)
+            .studioTopGlow(Color(0xFFFB7185), strength = 0.12f)
     ) {
         when {
             !explorerMode && uiState.movieSearchQuery.trim().length >= 2 -> {
@@ -812,13 +828,22 @@ private fun HeroSpotlightCarousel(
             ) {
                 repeat(banners.size) { idx ->
                     val active = idx == pagerState.currentPage
+                    val dotW by animateDpAsState(
+                        targetValue = if (active) 22.dp else 6.dp,
+                        animationSpec = spring(stiffness = 450f),
+                        label = "hero_dot_w"
+                    )
+                    val dotColor by animateColorAsState(
+                        targetValue = if (active) MxAmberLight else MxBorderStrong,
+                        label = "hero_dot_c"
+                    )
                     Box(
                         modifier = Modifier
                             .padding(horizontal = 3.dp)
                             .height(5.dp)
-                            .width(if (active) 18.dp else 6.dp)
+                            .width(dotW)
                             .clip(CircleShape)
-                            .background(if (active) MxAmber else MxBorder)
+                            .background(dotColor)
                     )
                 }
             }
@@ -1152,25 +1177,47 @@ private fun PaginationFooter(
     onPrev: () -> Unit,
     onNext: () -> Unit
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+    Surface(
+        color = MxSurface1,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, MxBorderStrong),
         modifier = Modifier
             .fillMaxWidth()
-            .background(MxSurface1)
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
-        OutlinedButton(onClick = onPrev, enabled = page > 1) {
-            Text("Prev")
-        }
-        Text(
-            text = "Page $page / $totalPages ($totalItems)",
-            color = MxTextSecondary,
-            fontFamily = JetBrainsMonoFamily,
-            style = MaterialTheme.typography.bodySmall
-        )
-        OutlinedButton(onClick = onNext, enabled = hasMore) {
-            Text("Next")
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            OutlinedButton(
+                onClick = onPrev,
+                enabled = page > 1,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Prev", fontWeight = FontWeight.SemiBold)
+            }
+            Surface(
+                color = MxSurface2,
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text(
+                    text = "Page $page / $totalPages  ·  $totalItems",
+                    color = MxAmberLight,
+                    fontFamily = JetBrainsMonoFamily,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+            OutlinedButton(
+                onClick = onNext,
+                enabled = hasMore,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Next", fontWeight = FontWeight.SemiBold)
+            }
         }
     }
 }

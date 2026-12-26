@@ -5,8 +5,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -38,6 +40,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -67,9 +70,15 @@ import com.mxstudio.player.model.DnsProviderId
 import com.mxstudio.player.model.MirrorStatusItem
 import com.mxstudio.player.model.PlayerSettings
 import com.mxstudio.player.model.ScraperConfigPayload
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import com.mxstudio.player.ui.MxUiState
+import com.mxstudio.player.ui.components.MxStudioHeader
+import com.mxstudio.player.ui.components.studioTopGlow
 import com.mxstudio.player.ui.theme.MxAmber
+import com.mxstudio.player.ui.theme.MxBlue
 import com.mxstudio.player.ui.theme.MxBorder
+import com.mxstudio.player.ui.theme.MxBorderStrong
 import com.mxstudio.player.ui.theme.MxCanvas
 import com.mxstudio.player.ui.theme.MxCyan
 import com.mxstudio.player.ui.theme.MxEmerald
@@ -79,6 +88,7 @@ import com.mxstudio.player.ui.theme.MxSurface2
 import com.mxstudio.player.ui.theme.MxTextMuted
 import com.mxstudio.player.ui.theme.MxTextPrimary
 import com.mxstudio.player.ui.theme.MxTextSecondary
+import com.mxstudio.player.ui.theme.OutfitFontFamily
 
 @Composable
 fun SettingsScreen(
@@ -109,18 +119,21 @@ fun SettingsScreen(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 108.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier
             .fillMaxSize()
             .background(MxCanvas)
+            .studioTopGlow(MxBlue, strength = 0.14f)
     ) {
         item {
-            Column {
-                Text(strings.settingsTitle, color = MxAmber, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(2.dp))
-                Text(strings.settingsSubtitle, color = MxTextMuted, style = MaterialTheme.typography.bodySmall)
-            }
+            MxStudioHeader(
+                title = strings.settingsTitle,
+                eyebrow = "PREFERENCES  ·  ENGINE",
+                subtitlePrefix = strings.settingsSubtitle,
+                subtitleHighlight = null,
+                accentColor = MxBlue
+            )
         }
 
         // 1. Multi-Language Selector
@@ -198,8 +211,8 @@ fun SettingsScreen(
         item {
             SettingsCard(title = "Playback & Hardware Decoder", icon = { Icon(Icons.Filled.Build, contentDescription = null, tint = MxEmerald) }) {
                 Text("Default Decoder", color = MxTextSecondary, style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DecoderMode.entries.forEach { mode ->
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(DecoderMode.entries) { mode ->
                         FilterChip(
                             selected = settings.defaultDecoder == mode,
                             onClick = { onUpdateSettings { it.copy(defaultDecoder = mode) } },
@@ -210,8 +223,8 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.height(8.dp))
                 Text("Buffer Profile", color = MxTextSecondary, style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BufferProfile.entries.forEach { prof ->
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(BufferProfile.entries) { prof ->
                         FilterChip(
                             selected = settings.bufferProfile == prof,
                             onClick = { onUpdateSettings { it.copy(bufferProfile = prof) } },
@@ -222,8 +235,8 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.height(8.dp))
                 Text("Double-Tap Seek Step", color = MxTextSecondary, style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(5, 10, 15, 30).forEach { sec ->
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(listOf(5, 10, 15, 30)) { sec ->
                         FilterChip(
                             selected = settings.seekStepSec == sec,
                             onClick = { onUpdateSettings { it.copy(seekStepSec = sec) } },
@@ -471,18 +484,39 @@ private fun SettingsCard(
 ) {
     Surface(
         color = MxSurface1,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MxBorder),
-        modifier = Modifier.fillMaxWidth()
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, MxBorderStrong),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                icon()
-                Spacer(Modifier.width(10.dp))
-                Text(title, color = MxTextPrimary, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MxSurface2)
+                        .border(1.dp, MxBorder, RoundedCornerShape(10.dp))
+                ) {
+                    icon()
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    title,
+                    color = MxTextPrimary,
+                    fontFamily = OutfitFontFamily,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
                 if (trailing != null) trailing()
             }
-            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(
+                color = MxBorder,
+                modifier = Modifier.padding(vertical = 12.dp)
+            )
             content()
         }
     }

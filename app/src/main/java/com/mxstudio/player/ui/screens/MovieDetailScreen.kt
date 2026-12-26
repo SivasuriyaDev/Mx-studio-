@@ -446,11 +446,11 @@ fun MovieDetailScreen(
                                 }
                             },
                             enabled = primaryStream != null && uiState.resolvingStreamId == null,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = MxAmber, contentColor = MxSlateDark),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .height(52.dp)
                                 .testTag("movie_watch_now_btn")
                         ) {
                             if (uiState.resolvingStreamId != null) {
@@ -537,18 +537,33 @@ fun MovieDetailScreen(
                     }
 
                     movie.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                        var synopsisExpanded by remember(movie.id) { mutableStateOf(false) }
                         Surface(
                             color = MxSurface1,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(16.dp),
                             border = BorderStroke(1.dp, MxBorder),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { synopsisExpanded = !synopsisExpanded }
                         ) {
-                            Text(
-                                text = desc,
-                                color = MxTextSecondary,
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(14.dp)
-                            )
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text(
+                                    text = desc,
+                                    color = MxTextSecondary,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = if (synopsisExpanded) Int.MAX_VALUE else 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (desc.length > 140) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = if (synopsisExpanded) "Show less" else "Read more",
+                                        color = MxAmberLight,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
                     }
                 }

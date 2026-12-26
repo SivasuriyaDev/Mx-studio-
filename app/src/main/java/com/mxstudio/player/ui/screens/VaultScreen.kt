@@ -1,7 +1,9 @@
 package com.mxstudio.player.ui.screens
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -61,8 +63,11 @@ import com.mxstudio.player.model.MediaItem
 import com.mxstudio.player.model.MediaKind
 import com.mxstudio.player.ui.MxUiState
 import com.mxstudio.player.ui.components.MediaThumbnail
+import com.mxstudio.player.ui.components.MxStudioHeader
+import com.mxstudio.player.ui.components.studioTopGlow
 import com.mxstudio.player.ui.theme.MxAmber
 import com.mxstudio.player.ui.theme.MxBorder
+import com.mxstudio.player.ui.theme.MxBorderStrong
 import com.mxstudio.player.ui.theme.MxCanvas
 import com.mxstudio.player.ui.theme.MxCyan
 import com.mxstudio.player.ui.theme.MxRose
@@ -71,6 +76,7 @@ import com.mxstudio.player.ui.theme.MxSurface2
 import com.mxstudio.player.ui.theme.MxTextMuted
 import com.mxstudio.player.ui.theme.MxTextPrimary
 import com.mxstudio.player.ui.theme.MxTextSecondary
+import com.mxstudio.player.ui.theme.MxViolet
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -109,35 +115,41 @@ fun VaultScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MxCanvas)
-                .padding(24.dp)
+                .studioTopGlow(MxViolet, strength = 0.18f)
+                .padding(horizontal = 24.dp, vertical = 16.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(64.dp)
+                    .size(72.dp)
                     .clip(CircleShape)
-                    .background(MxAmber.copy(alpha = 0.16f)),
+                    .background(MxViolet.copy(alpha = 0.16f))
+                    .border(1.dp, MxViolet.copy(alpha = 0.45f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Filled.Shield, contentDescription = null, tint = MxAmber, modifier = Modifier.size(34.dp))
+                Icon(Icons.Filled.Shield, contentDescription = null, tint = MxViolet, modifier = Modifier.size(36.dp))
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
             Text("Private Security Vault", color = MxTextPrimary, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(6.dp))
             Text(
-                text = if (uiState.isDefaultVaultPin) "Default PIN is 1234 — change it inside settings" else "Enter your 4-digit PIN to unlock private files",
+                text = if (uiState.isDefaultVaultPin) "Default PIN is 1234 — change it inside Vault" else "Enter your 4-digit PIN to unlock private files",
                 color = MxTextSecondary,
                 style = MaterialTheme.typography.bodySmall
             )
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(24.dp))
 
             // 4-dot PIN indicator
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                 repeat(4) { idx ->
                     val filled = idx < enteredPin.length
+                    val dotColor by animateColorAsState(
+                        targetValue = if (filled) MxViolet else MxSurface2,
+                        label = "vault_dot"
+                    )
                     Surface(
-                        color = if (filled) MxAmber else MxSurface2,
+                        color = dotColor,
                         shape = CircleShape,
-                        border = BorderStroke(1.5.dp, if (filled) MxAmber else MxBorder),
+                        border = BorderStroke(1.5.dp, if (filled) MxViolet else MxBorderStrong),
                         modifier = Modifier.size(18.dp)
                     ) {}
                 }
@@ -221,67 +233,102 @@ fun VaultScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MxCanvas)
+                .studioTopGlow(MxViolet, strength = 0.15f)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Private Vault", color = MxAmber, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text("${uiState.privateItems.size} hidden file(s)", color = MxTextMuted, style = MaterialTheme.typography.bodySmall)
+            MxStudioHeader(
+                title = "Private Vault",
+                eyebrow = "ENCRYPTED LOCAL STORAGE",
+                subtitlePrefix = "${uiState.privateItems.size} hidden file${if (uiState.privateItems.size == 1) "" else "s"}",
+                subtitleHighlight = "Unlocked",
+                accentColor = MxViolet,
+                trailing = {
+                    IconButton(
+                        onClick = { showAddPicker = true },
+                        modifier = Modifier.testTag("vault_add_media_btn")
+                    ) {
+                        Surface(
+                            color = MxSurface2,
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, MxCyan.copy(alpha = 0.35f)),
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.Add, contentDescription = "Hide media from library", tint = MxCyan, modifier = Modifier.size(19.dp))
+                            }
+                        }
+                    }
+                    IconButton(
+                        onClick = { showChangePinDialog = true },
+                        modifier = Modifier.testTag("vault_change_pin_btn")
+                    ) {
+                        Surface(
+                            color = MxSurface2,
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, MxBorderStrong),
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.Key, contentDescription = "Change PIN", tint = MxTextPrimary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onLockVault,
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, MxViolet.copy(alpha = 0.55f)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("vault_lock_now_btn")
+                    ) {
+                        Icon(Icons.Filled.Lock, contentDescription = null, tint = MxViolet, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Lock", color = MxViolet, fontWeight = FontWeight.Bold)
+                    }
                 }
-                IconButton(
-                    onClick = { showAddPicker = true },
-                    modifier = Modifier.testTag("vault_add_media_btn")
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = "Hide media from library", tint = MxCyan)
-                }
-                IconButton(
-                    onClick = { showChangePinDialog = true },
-                    modifier = Modifier.testTag("vault_change_pin_btn")
-                ) {
-                    Icon(Icons.Filled.Key, contentDescription = "Change PIN", tint = MxTextPrimary)
-                }
-                OutlinedButton(
-                    onClick = onLockVault,
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, MxAmber.copy(alpha = 0.45f)),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.testTag("vault_lock_now_btn")
-                ) {
-                    Icon(Icons.Filled.Lock, contentDescription = null, tint = MxAmber, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Lock", color = MxAmber)
-                }
-            }
+            )
 
             if (uiState.privateItems.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
-                        Icon(Icons.Filled.Lock, contentDescription = null, tint = MxTextMuted, modifier = Modifier.size(48.dp))
-                        Spacer(Modifier.height(10.dp))
-                        Text("Your Vault is empty", color = MxTextPrimary, style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Tap + above or choose 'Move to Vault' on any video or track.",
-                            color = MxTextMuted,
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
+                    Surface(
+                        color = MxSurface1,
+                        shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(1.dp, MxBorderStrong),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 34.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(58.dp)
+                                    .clip(CircleShape)
+                                    .background(MxViolet.copy(alpha = 0.14f))
+                            ) {
+                                Icon(Icons.Filled.Lock, contentDescription = null, tint = MxViolet, modifier = Modifier.size(28.dp))
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Text("Your Vault is empty", color = MxTextPrimary, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Tap + above or choose 'Move to Vault' on any video or track.",
+                                color = MxTextMuted,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     }
                 }
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(uiState.privateItems, key = { it.id }) { item ->
                         Surface(
                             color = MxSurface1,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, MxBorder),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, MxBorderStrong),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onPlayItem(item) }

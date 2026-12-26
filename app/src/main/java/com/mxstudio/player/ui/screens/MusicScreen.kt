@@ -45,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +69,7 @@ import com.mxstudio.player.ui.components.MxCountFilterChip
 import com.mxstudio.player.ui.components.MxPillSearchBar
 import com.mxstudio.player.ui.components.MxSortLayoutDspBar
 import com.mxstudio.player.ui.components.MxStudioHeader
+import com.mxstudio.player.ui.components.studioTopGlow
 import com.mxstudio.player.ui.theme.JetBrainsMonoFamily
 import com.mxstudio.player.ui.theme.ManropeFontFamily
 import com.mxstudio.player.ui.theme.MxAmber
@@ -103,15 +105,15 @@ fun MusicScreen(
     onToggleHideFolder: (String) -> Unit,
     onOpenAudioStudio: () -> Unit
 ) {
-    var filterMode by remember { mutableStateOf(MusicFilterMode.ALL_FOLDERS) }
-    var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
-    var searchQuery by remember { mutableStateOf("") }
-    var sortField by remember { mutableStateOf(SortField.DATE) }
-    var sortAsc by remember { mutableStateOf(false) }
-    var isGridView by remember { mutableStateOf(false) }
+    var filterMode by rememberSaveable { mutableStateOf(MusicFilterMode.ALL_FOLDERS) }
+    var selectedPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var sortField by rememberSaveable { mutableStateOf(SortField.DATE) }
+    var sortAsc by rememberSaveable { mutableStateOf(false) }
+    var isGridView by rememberSaveable { mutableStateOf(false) }
     var sortMenuOpen by remember { mutableStateOf(false) }
-    var showHiddenDrawer by remember { mutableStateOf(false) }
-    var selectedMusicFolder by remember { mutableStateOf<String?>(null) }
+    var showHiddenDrawer by rememberSaveable { mutableStateOf(false) }
+    var selectedMusicFolder by rememberSaveable { mutableStateOf<String?>(null) }
 
     BackHandler(
         enabled = selectedMusicFolder != null ||
@@ -124,7 +126,10 @@ fun MusicScreen(
             selectedMusicFolder != null -> selectedMusicFolder = null
             showHiddenDrawer -> showHiddenDrawer = false
             searchQuery.isNotBlank() -> searchQuery = ""
-            selectedPlaylistId != null -> selectedPlaylistId = null
+            selectedPlaylistId != null -> {
+                selectedPlaylistId = null
+                filterMode = MusicFilterMode.ALL_FOLDERS
+            }
             filterMode != MusicFilterMode.ALL_FOLDERS -> filterMode = MusicFilterMode.ALL_FOLDERS
         }
     }
@@ -206,6 +211,7 @@ fun MusicScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MxCanvas)
+            .studioTopGlow(MusicMintNeon, strength = 0.14f)
     ) {
         val showFolderCards = !showHiddenDrawer &&
             selectedMusicFolder == null &&
@@ -213,7 +219,7 @@ fun MusicScreen(
         val queueIds = remember(visibleTracks) { visibleTracks.map { it.id } }
 
         LazyColumn(
-            contentPadding = PaddingValues(bottom = 96.dp),
+            contentPadding = PaddingValues(bottom = 108.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxSize()
         ) {
@@ -223,15 +229,19 @@ fun MusicScreen(
                     if (selectedMusicFolder != null) {
                         MxStudioHeader(
                             title = selectedMusicFolder.orEmpty(),
+                            eyebrow = "MX STUDIO  ·  MUSIC FOLDER",
                             subtitlePrefix = "${visibleTracks.size} tracks",
-                            subtitleHighlight = "Music Folder",
+                            subtitleHighlight = "Hi-Fi Audio",
+                            accentColor = MusicMintNeon,
                             onBack = { selectedMusicFolder = null }
                         )
                     } else {
                         MxStudioHeader(
                             title = "Music",
+                            eyebrow = "MX STUDIO  ·  AUDIO LIBRARY",
                             subtitlePrefix = "${audioFolders.size} folders  ·  ${filteredTracks.size} tracks",
-                            subtitleHighlight = "Device Storage"
+                            subtitleHighlight = "Device Storage",
+                            accentColor = MusicMintNeon
                         )
                     }
 
@@ -242,7 +252,8 @@ fun MusicScreen(
                         query = searchQuery,
                         placeholder = "Search music folders, songs, codecs...",
                         onQueryChange = { searchQuery = it },
-                        testTag = "music_search_input"
+                        testTag = "music_search_input",
+                        accentColor = MusicMintNeon
                     )
 
                     Spacer(Modifier.height(10.dp))
@@ -445,11 +456,32 @@ fun MusicScreen(
             if (showFolderCards) {
                 if (audioFolders.isEmpty()) {
                     item(key = "music_folders_empty") {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
-                            contentAlignment = Alignment.Center
+                        Surface(
+                            color = MxSurface1,
+                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(1.dp, MxBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
                         ) {
-                            Text("No music folders found", color = MxTextMuted)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 32.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .clip(CircleShape)
+                                        .background(MusicMintNeon.copy(alpha = 0.14f))
+                                ) {
+                                    Icon(Icons.Filled.Album, contentDescription = null, tint = MusicMintNeon, modifier = Modifier.size(26.dp))
+                                }
+                                Spacer(Modifier.height(12.dp))
+                                Text("No music folders found", color = MxTextPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(4.dp))
+                                Text("Try clearing search or un-hiding short audio clips.", color = MxTextMuted, style = MaterialTheme.typography.bodySmall)
+                            }
                         }
                     }
                 } else if (isGridView) {
@@ -484,14 +516,46 @@ fun MusicScreen(
                 }
             } else if (visibleTracks.isEmpty()) {
                 item(key = "music_tracks_empty") {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
-                        contentAlignment = Alignment.Center
+                    Surface(
+                        color = MxSurface1,
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, MxBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
                     ) {
-                        Text(
-                            if (showHiddenDrawer) "No hidden audio clips" else "No audio tracks match your filter",
-                            color = MxTextMuted
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 32.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(CircleShape)
+                                    .background(MusicMintNeon.copy(alpha = 0.14f))
+                            ) {
+                                Icon(
+                                    imageVector = if (showHiddenDrawer) Icons.Filled.VisibilityOff else Icons.Filled.Album,
+                                    contentDescription = null,
+                                    tint = MusicMintNeon,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                if (showHiddenDrawer) "No hidden audio clips" else "No audio tracks match",
+                                color = MxTextPrimary,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                if (showHiddenDrawer) "Hidden tracks and voice notes will appear here." else "Adjust your search or switch filter chips.",
+                                color = MxTextMuted,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     }
                 }
             } else {

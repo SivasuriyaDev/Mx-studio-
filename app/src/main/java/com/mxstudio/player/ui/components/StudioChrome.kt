@@ -41,7 +41,11 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -69,6 +73,23 @@ import com.mxstudio.player.ui.theme.MxTextPrimary
 import com.mxstudio.player.ui.theme.MxTextSecondary
 import com.mxstudio.player.ui.theme.OutfitFontFamily
 
+fun Modifier.studioTopGlow(accent: Color, strength: Float = 0.16f): Modifier = drawBehind {
+    val radius = maxOf(size.width, size.height) * 0.9f
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                accent.copy(alpha = strength),
+                accent.copy(alpha = strength * 0.25f),
+                Color.Transparent
+            ),
+            center = Offset(size.width * 0.18f, -size.height * 0.08f),
+            radius = radius
+        ),
+        radius = radius,
+        center = Offset(size.width * 0.18f, -size.height * 0.08f)
+    )
+}
+
 @Composable
 fun MxStudioHeader(
     title: String,
@@ -76,50 +97,74 @@ fun MxStudioHeader(
     modifier: Modifier = Modifier,
     eyebrow: String = "MX STUDIO  ·  OTT",
     subtitleHighlight: String? = "Device Storage",
-    onBack: (() -> Unit)? = null
+    accentColor: Color = MxAmberLight,
+    onBack: (() -> Unit)? = null,
+    trailing: (@Composable RowScope.() -> Unit)? = null
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
         if (onBack != null) {
             IconButton(
                 onClick = onBack,
                 modifier = Modifier.testTag("studio_header_back_button")
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = MxTextPrimary
-                )
+                Surface(
+                    color = MxSurface2,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, MxBorderStrong),
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = MxTextPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             }
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(6.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = eyebrow,
-                color = MxAmberLight,
-                fontFamily = JetBrainsMonoFamily,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 11.sp,
-                letterSpacing = 1.6.sp,
-                maxLines = 1
-            )
-            Spacer(Modifier.height(2.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(accentColor)
+                )
+                Text(
+                    text = eyebrow,
+                    color = accentColor,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 10.sp,
+                    letterSpacing = 1.6.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.height(3.dp))
             Text(
                 text = title,
                 color = MxTextPrimary,
                 fontFamily = OutfitFontFamily,
                 fontWeight = FontWeight.Bold,
-                fontSize = 27.sp,
-                lineHeight = 31.sp,
+                fontSize = 26.sp,
+                lineHeight = 30.sp,
                 letterSpacing = (-0.5).sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(3.dp))
             val subtitle = buildAnnotatedString {
                 withStyle(SpanStyle(color = MxTextSecondary)) {
                     append(subtitlePrefix)
@@ -128,7 +173,7 @@ fun MxStudioHeader(
                     withStyle(SpanStyle(color = MxTextMuted)) {
                         append("  ·  ")
                     }
-                    withStyle(SpanStyle(color = MxAmberLight)) {
+                    withStyle(SpanStyle(color = accentColor.copy(alpha = 0.92f))) {
                         append(subtitleHighlight)
                     }
                 }
@@ -136,9 +181,17 @@ fun MxStudioHeader(
             Text(
                 text = subtitle,
                 fontFamily = JetBrainsMonoFamily,
-                fontSize = 12.sp,
+                fontSize = 11.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (trailing != null) {
+            Spacer(Modifier.width(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                content = trailing
             )
         }
     }
@@ -150,12 +203,17 @@ fun MxPillSearchBar(
     placeholder: String,
     onQueryChange: (String) -> Unit,
     testTag: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    accentColor: Color = MxAmberLight
 ) {
+    val active = query.isNotBlank()
     Surface(
-        color = MxSurface1,
-        shape = CircleShape,
-        border = BorderStroke(1.dp, MxBorderStrong),
+        color = if (active) MxSurface2 else MxSurface1,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(
+            1.dp,
+            if (active) accentColor.copy(alpha = 0.55f) else MxBorderStrong
+        ),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
@@ -164,12 +222,12 @@ fun MxPillSearchBar(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 16.dp, end = 6.dp)
+            modifier = Modifier.padding(start = 14.dp, end = 4.dp)
         ) {
             Icon(
                 imageVector = Icons.Filled.Search,
                 contentDescription = null,
-                tint = MxTextMuted,
+                tint = if (active) accentColor else MxTextMuted,
                 modifier = Modifier.size(20.dp)
             )
             Spacer(Modifier.width(10.dp))
@@ -184,7 +242,7 @@ fun MxPillSearchBar(
                         text = placeholder,
                         color = MxTextMuted,
                         fontFamily = ManropeFontFamily,
-                        fontSize = 14.sp,
+                        fontSize = 13.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -197,7 +255,7 @@ fun MxPillSearchBar(
                         color = MxTextPrimary,
                         fontSize = 14.sp
                     ),
-                    cursorBrush = SolidColor(MxAmberLight),
+                    cursorBrush = SolidColor(accentColor),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -206,7 +264,7 @@ fun MxPillSearchBar(
                     Icon(
                         imageVector = Icons.Filled.Close,
                         contentDescription = "Clear search",
-                        tint = MxTextMuted,
+                        tint = MxTextSecondary,
                         modifier = Modifier.size(18.dp)
                     )
                 }

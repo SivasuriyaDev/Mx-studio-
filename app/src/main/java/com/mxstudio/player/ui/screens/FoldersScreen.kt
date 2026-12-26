@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -64,6 +65,7 @@ import com.mxstudio.player.ui.MxUiState
 import com.mxstudio.player.ui.components.MediaInfoDialog
 import com.mxstudio.player.ui.components.MediaThumbnail
 import com.mxstudio.player.ui.components.MxStudioHeader
+import com.mxstudio.player.ui.components.studioTopGlow
 import com.mxstudio.player.ui.theme.JetBrainsMonoFamily
 import com.mxstudio.player.ui.theme.ManropeFontFamily
 import com.mxstudio.player.ui.theme.MxAmber
@@ -133,23 +135,33 @@ fun FoldersScreen(
         }
     }
 
+    val totalVideoBytes = remember(folderGroups) {
+        folderGroups.sumOf { it.totalSizeBytes }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MxCanvas)
+            .studioTopGlow(MxAmberLight, strength = 0.13f)
     ) {
         if (selectedFolder != null) {
+            val folderBytes = remember(folderFiles) { folderFiles.sumOf { it.sizeBytes } }
             MxStudioHeader(
                 title = selectedFolder,
+                eyebrow = "MX STUDIO  ·  VIDEO FOLDER",
                 subtitlePrefix = "${folderFiles.size} video${if (folderFiles.size == 1) "" else "s"}",
-                subtitleHighlight = "Folder",
+                subtitleHighlight = SubtitleParser.formatFileSize(folderBytes).takeIf { folderBytes > 0L } ?: "Local",
+                accentColor = MxAmberLight,
                 onBack = { onOpenFolder(null) }
             )
         } else {
             MxStudioHeader(
                 title = "Videos",
-                subtitlePrefix = "${folderGroups.size} folder${if (folderGroups.size == 1) "" else "s"}",
-                subtitleHighlight = "${videoItems.size} video${if (videoItems.size == 1) "" else "s"}"
+                eyebrow = "MX STUDIO  ·  LOCAL LIBRARY",
+                subtitlePrefix = "${folderGroups.size} folder${if (folderGroups.size == 1) "" else "s"}  ·  ${videoItems.size} video${if (videoItems.size == 1) "" else "s"}",
+                subtitleHighlight = SubtitleParser.formatFileSize(totalVideoBytes).takeIf { totalVideoBytes > 0L },
+                accentColor = MxAmberLight
             )
         }
 
@@ -196,19 +208,41 @@ fun FoldersScreen(
                     item(key = "media_permission_prompt") {
                         Surface(
                             color = MxSurface1,
-                            shape = RoundedCornerShape(18.dp),
-                            border = BorderStroke(1.dp, MxCyan.copy(alpha = 0.25f)),
+                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(1.dp, MxCyan.copy(alpha = 0.35f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(14.dp)
+                                modifier = Modifier
+                                    .background(
+                                        androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                            listOf(MxCyan.copy(alpha = 0.12f), Color.Transparent)
+                                        )
+                                    )
+                                    .padding(14.dp)
                             ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MxCyan.copy(alpha = 0.16f))
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.FolderOpen,
+                                        contentDescription = null,
+                                        tint = MxCyan,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = strings.storageBannerTitle,
                                         color = MxTextPrimary,
-                                        style = MaterialTheme.typography.titleSmall
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
                                     )
                                     Spacer(Modifier.height(2.dp))
                                     Text(
@@ -222,6 +256,7 @@ fun FoldersScreen(
                                 Spacer(Modifier.width(10.dp))
                                 Button(
                                     onClick = onRequestMediaPermission,
+                                    shape = RoundedCornerShape(12.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = MxCyan,
                                         contentColor = MxCanvas
@@ -286,8 +321,9 @@ private fun CleanFolderRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .size(width = 70.dp, height = 54.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .border(1.dp, MxBorderStrong, RoundedCornerShape(13.dp))
             ) {
                 MediaThumbnail(
                     drawableResName = group.previewDrawableResName,
@@ -300,9 +336,10 @@ private fun CleanFolderRow(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(4.dp)
-                        .size(20.dp)
+                        .size(22.dp)
                         .clip(CircleShape)
-                        .background(Color(0xD8080A0F))
+                        .background(Color(0xE0080A10))
+                        .border(1.dp, MxAmber.copy(alpha = 0.65f), CircleShape)
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Folder,
@@ -323,26 +360,48 @@ private fun CleanFolderRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(3.dp))
-                val meta = buildList {
-                    add("${group.videoCount} video${if (group.videoCount == 1) "" else "s"}")
-                    add(SubtitleParser.formatFileSize(group.totalSizeBytes))
-                }.joinToString("  ·  ")
-                Text(
-                    text = meta,
-                    color = MxTextMuted,
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Spacer(Modifier.height(5.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = MxAmber.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = "${group.videoCount} video${if (group.videoCount == 1) "" else "s"}",
+                            color = MxAmberLight,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text(
+                        text = SubtitleParser.formatFileSize(group.totalSizeBytes),
+                        color = MxTextMuted,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
-            Icon(
-                imageVector = Icons.Filled.ChevronRight,
-                contentDescription = null,
-                tint = MxTextMuted,
-                modifier = Modifier.size(20.dp)
-            )
+            Surface(
+                color = MxSurface2,
+                shape = CircleShape,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Filled.ChevronRight,
+                        contentDescription = null,
+                        tint = MxTextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -360,8 +419,8 @@ private fun CleanMediaFileRow(
 
     Surface(
         color = MxSurface1,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, MxBorder),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MxBorderStrong),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
@@ -373,8 +432,9 @@ private fun CleanMediaFileRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(width = 92.dp, height = 56.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(width = 104.dp, height = 60.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .border(1.dp, MxBorder, RoundedCornerShape(11.dp))
             ) {
                 MediaThumbnail(
                     drawableResName = item.drawableResName,
@@ -383,11 +443,29 @@ private fun CleanMediaFileRow(
                     isAudio = item.kind == MediaKind.AUDIO,
                     modifier = Modifier.fillMaxSize()
                 )
+                if (item.durationSec > 0) {
+                    Surface(
+                        color = Color(0xCC06080D),
+                        shape = RoundedCornerShape(5.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 5.dp, bottom = if (pct > 0) 6.dp else 5.dp)
+                    ) {
+                        Text(
+                            text = SubtitleParser.formatDuration(item.durationSec),
+                            color = Color.White,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 9.sp,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                        )
+                    }
+                }
                 if (pct > 0) {
                     LinearProgressIndicator(
                         progress = { (pct / 100f).coerceIn(0f, 1f) },
-                        color = MxAmber,
-                        trackColor = Color.Black.copy(alpha = 0.4f),
+                        color = MxAmberLight,
+                        trackColor = Color.Black.copy(alpha = 0.55f),
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
@@ -400,23 +478,45 @@ private fun CleanMediaFileRow(
                 Text(
                     text = item.title,
                     color = MxTextPrimary,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
+                    fontFamily = ManropeFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    maxLines = 2,
+                    lineHeight = 18.sp,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = listOfNotNull(
-                        item.codec.takeIf { it.isNotBlank() },
-                        item.resolution.takeIf { it.isNotBlank() },
-                        SubtitleParser.formatDuration(item.durationSec).takeIf { item.durationSec > 0 },
-                        SubtitleParser.formatFileSize(item.sizeBytes).takeIf { item.sizeBytes > 0L }
-                    ).joinToString(" · "),
-                    color = MxTextMuted,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (item.resolution.isNotBlank()) {
+                        Surface(
+                            color = MxCyan.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(5.dp)
+                        ) {
+                            Text(
+                                text = item.resolution,
+                                color = MxCyan,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = listOfNotNull(
+                            item.codec.takeIf { it.isNotBlank() }?.uppercase(),
+                            SubtitleParser.formatFileSize(item.sizeBytes).takeIf { item.sizeBytes > 0L }
+                        ).joinToString(" · "),
+                        color = MxTextMuted,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             Box {
                 IconButton(onClick = { menuOpen = true }) {

@@ -1,5 +1,7 @@
 package com.mxstudio.player.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -229,87 +231,18 @@ private fun buildNavMeta(strings: TranslationStrings): List<NavTabMeta> = listOf
 )
 
 @Composable
-private fun Nav3dIconBadge(
+private fun NavModernIcon(
     nav: NavTabMeta,
     selected: Boolean,
-    compact: Boolean = false
+    tint: Color,
+    sizeDp: Int = 20
 ) {
-    val outerSize = if (compact) 26.dp else 38.dp
-    val faceW = if (compact) 22.dp else 32.dp
-    val faceH = if (compact) 21.dp else 30.dp
-    val iconSize = if (compact) 14.dp else 18.dp
-    val corner = if (compact) 7.dp else 11.dp
-    val shape = RoundedCornerShape(corner)
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier.size(outerSize)
-    ) {
-        if (selected && !compact) {
-            Box(
-                modifier = Modifier
-                    .size(outerSize)
-                    .background(
-                        Brush.radialGradient(
-                            listOf(nav.colorMid.copy(alpha = 0.48f), Color.Transparent)
-                        ),
-                        shape = CircleShape
-                    )
-            )
-        }
-        // 3D extruded base depth lip
-        Box(
-            modifier = Modifier
-                .offset(y = if (selected) 2.dp else 1.2.dp)
-                .size(width = faceW, height = faceH)
-                .clip(shape)
-                .background(if (selected) nav.colorDeep else Color(0xFF0A0D14))
-        )
-        // Main 3D beveled button face
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .offset(y = if (selected) (-0.5).dp else 0.dp)
-                .size(width = faceW, height = faceH)
-                .clip(shape)
-                .background(
-                    Brush.linearGradient(
-                        colors = if (selected) {
-                            listOf(nav.colorBright, nav.colorMid, nav.colorDeep)
-                        } else {
-                            listOf(
-                                nav.colorMid.copy(alpha = 0.30f),
-                                nav.colorDeep.copy(alpha = 0.50f)
-                            )
-                        }
-                    )
-                )
-                .border(
-                    width = 1.dp,
-                    brush = Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = if (selected) 0.72f else 0.28f),
-                            nav.colorDeep.copy(alpha = if (selected) 0.85f else 0.35f)
-                        )
-                    ),
-                    shape = shape
-                )
-        ) {
-            Icon(
-                imageVector = if (selected) nav.selectedIcon else nav.unselectedIcon,
-                contentDescription = null,
-                tint = Color.Black.copy(alpha = 0.45f),
-                modifier = Modifier
-                    .offset(y = 0.8.dp)
-                    .size(iconSize)
-            )
-            Icon(
-                imageVector = if (selected) nav.selectedIcon else nav.unselectedIcon,
-                contentDescription = nav.label,
-                tint = if (selected) Color(0xFF0B0E14) else nav.colorBright,
-                modifier = Modifier.size(iconSize)
-            )
-        }
-    }
+    Icon(
+        imageVector = if (selected) nav.selectedIcon else nav.unselectedIcon,
+        contentDescription = nav.label,
+        tint = tint,
+        modifier = Modifier.size(sizeDp.dp)
+    )
 }
 
 @Composable
@@ -319,51 +252,79 @@ fun MxBottomBar(
     onSelect: (ActiveTab) -> Unit
 ) {
     val items = remember(strings) { buildNavMeta(strings) }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
-        // Clean full-width floating dark glass pill housing the 6 main tabs
         Surface(
             color = MxSurfaceGlass,
-            shape = RoundedCornerShape(22.dp),
-            border = BorderStroke(1.dp, MxBorderStrong),
-            shadowElevation = 4.dp,
+            shape = RoundedCornerShape(26.dp),
+            border = BorderStroke(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.06f))
+                )
+            ),
+            shadowElevation = 10.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .padding(horizontal = 6.dp, vertical = 5.dp)
             ) {
                 items.forEach { nav ->
                     val selected = activeTab == nav.tab
-                    val activePillColor = when (nav.tab) {
-                        ActiveTab.FOLDERS -> Color.White
+                    val accent = when (nav.tab) {
+                        ActiveTab.FOLDERS -> MxAmberLight
                         ActiveTab.MUSIC -> Color(0xFF10E594)
-                        else -> nav.colorBright
+                        ActiveTab.LIVE_TV -> MxCyan
+                        ActiveTab.MOVIES -> Color(0xFFFB7185)
+                        ActiveTab.VAULT -> Color(0xFFA78BFA)
+                        ActiveTab.SETTINGS -> Color(0xFF60A5FA)
                     }
-                    val activeTextColor = Color(0xFF07090D)
+                    val pillBg by animateColorAsState(
+                        targetValue = if (selected) accent.copy(alpha = 0.18f) else Color.Transparent,
+                        animationSpec = spring(stiffness = 500f),
+                        label = "nav_pill_bg"
+                    )
+                    val iconTint by animateColorAsState(
+                        targetValue = if (selected) accent else MxTextSecondary,
+                        animationSpec = spring(stiffness = 500f),
+                        label = "nav_icon_tint"
+                    )
+                    val textColor by animateColorAsState(
+                        targetValue = if (selected) Color.White else MxTextMuted,
+                        animationSpec = spring(stiffness = 500f),
+                        label = "nav_text_color"
+                    )
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 50.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (selected) activePillColor else Color.Transparent)
+                            .heightIn(min = 52.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(pillBg)
+                            .border(
+                                width = if (selected) 1.dp else 0.dp,
+                                color = if (selected) accent.copy(alpha = 0.38f) else Color.Transparent,
+                                shape = RoundedCornerShape(20.dp)
+                            )
                             .clickable { onSelect(nav.tab) }
-                            .padding(horizontal = 2.dp, vertical = 4.dp)
+                            .padding(horizontal = 2.dp, vertical = 6.dp)
                             .testTag(nav.tag)
                     ) {
-                        Nav3dIconBadge(nav = nav, selected = selected, compact = true)
-                        Spacer(Modifier.height(2.dp))
+                        Box(contentAlignment = Alignment.Center) {
+                            NavModernIcon(nav = nav, selected = selected, tint = iconTint, sizeDp = 21)
+                        }
+                        Spacer(Modifier.height(3.dp))
                         Text(
                             text = nav.label,
-                            color = if (selected) activeTextColor else MxTextSecondary,
+                            color = textColor,
                             fontSize = 10.sp,
                             lineHeight = 11.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
@@ -389,14 +350,22 @@ fun MxNavigationRail(
         containerColor = MxSurface1,
         contentColor = MxTextPrimary
     ) {
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
         items.forEach { nav ->
             val selected = activeTab == nav.tab
+            val accent = when (nav.tab) {
+                ActiveTab.FOLDERS -> MxAmberLight
+                ActiveTab.MUSIC -> Color(0xFF10E594)
+                ActiveTab.LIVE_TV -> MxCyan
+                ActiveTab.MOVIES -> Color(0xFFFB7185)
+                ActiveTab.VAULT -> Color(0xFFA78BFA)
+                ActiveTab.SETTINGS -> Color(0xFF60A5FA)
+            }
             NavigationRailItem(
                 selected = selected,
                 onClick = { onSelect(nav.tab) },
                 modifier = Modifier.testTag(nav.tag),
-                icon = { Nav3dIconBadge(nav = nav, selected = selected) },
+                icon = { NavModernIcon(nav = nav, selected = selected, tint = if (selected) accent else MxTextSecondary, sizeDp = 22) },
                 label = {
                     Text(
                         text = nav.label,
@@ -406,10 +375,10 @@ fun MxNavigationRail(
                     )
                 },
                 colors = NavigationRailItemDefaults.colors(
-                    selectedIconColor = nav.colorBright,
-                    selectedTextColor = nav.colorBright,
-                    indicatorColor = Color.Transparent,
-                    unselectedIconColor = nav.colorMid,
+                    selectedIconColor = accent,
+                    selectedTextColor = Color.White,
+                    indicatorColor = accent.copy(alpha = 0.18f),
+                    unselectedIconColor = MxTextSecondary,
                     unselectedTextColor = MxTextMuted
                 )
             )
@@ -431,23 +400,26 @@ fun MiniPlayerBar(
     val progress = remember(positionMs, durationMs) {
         if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
     }
+    val accent = if (item.kind == MediaKind.AUDIO) Color(0xFF10E594) else MxAmberLight
     Surface(
-        color = MxSurface2,
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-        border = BorderStroke(1.dp, MxBorder),
+        color = MxSurfaceGlass,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
+        shadowElevation = 6.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp)
             .clickable(onClick = onExpand)
             .testTag("mini_player_bar")
     ) {
         Column {
             LinearProgressIndicator(
                 progress = { progress },
-                color = if (item.kind == MediaKind.AUDIO) MxCyan else MxAmber,
+                color = accent,
                 trackColor = Color.White.copy(alpha = 0.08f),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(2.dp)
+                    .height(2.5.dp)
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -523,6 +495,7 @@ fun StreamUrlDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MxSurface1,
+        shape = RoundedCornerShape(22.dp),
         title = { Text("Open Network Stream", color = MxTextPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -592,6 +565,7 @@ fun MediaInfoDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MxSurface1,
+        shape = RoundedCornerShape(22.dp),
         title = { Text("Media Details", color = MxTextPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -646,6 +620,7 @@ fun FileEditDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MxSurface1,
+        shape = RoundedCornerShape(22.dp),
         title = { Text("Edit Media Info", color = MxTextPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -44,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
@@ -185,7 +186,7 @@ private fun MxStudioRoot(
     }
 
     val navigateToTab: (ActiveTab) -> Unit = { tab ->
-        if (uiState.selectedMovie != null) viewModel.closeMovieDetail()
+        if (uiState.selectedMovie != null) viewModel.clearMovieDetail()
         if (tab == currentTab) {
             when (tab) {
                 ActiveTab.FOLDERS -> {
@@ -412,6 +413,7 @@ private fun MxStudioRoot(
                             }
 
                             composable<MoviesRoute> {
+                                val moviesStateHolder = rememberSaveableStateHolder()
                                 val selMovie = uiState.selectedMovie
                                 if (selMovie != null) {
                                     MovieDetailScreen(
@@ -429,15 +431,17 @@ private fun MxStudioRoot(
                                         onOpenMovie = viewModel::openMovieDetail
                                     )
                                 } else {
-                                    MoviesScreen(
-                                        uiState = uiState,
-                                        onOpenMovie = viewModel::openMovieDetail,
-                                        onSearchMovies = viewModel::searchMovies,
-                                        onSyncDaily = viewModel::syncMoviesDaily,
-                                        onQueryDatabase = { cat, dec, gen, rating, sort, q, page ->
-                                            viewModel.queryMovieDatabase(cat, dec, gen, rating, sort, q, page)
-                                        }
-                                    )
+                                    moviesStateHolder.SaveableStateProvider(key = "movies_browse") {
+                                        MoviesScreen(
+                                            uiState = uiState,
+                                            onOpenMovie = viewModel::openMovieDetail,
+                                            onSearchMovies = viewModel::searchMovies,
+                                            onSyncDaily = viewModel::syncMoviesDaily,
+                                            onQueryDatabase = { cat, dec, gen, rating, sort, q, page ->
+                                                viewModel.queryMovieDatabase(cat, dec, gen, rating, sort, q, page)
+                                            }
+                                        )
+                                    }
                                 }
                             }
 

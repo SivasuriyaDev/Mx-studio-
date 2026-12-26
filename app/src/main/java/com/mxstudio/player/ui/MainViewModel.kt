@@ -116,6 +116,7 @@ data class MxUiState(
     val moviesLoading: Boolean = false,
     val moviesSyncing: Boolean = false,
     val selectedMovie: MovieCatalogItem? = null,
+    val movieDetailStack: List<MovieCatalogItem> = emptyList(),
     val movieTrailers: List<MovieTrailerItem> = emptyList(),
     val movieSeasons: List<Int> = emptyList(),
     val movieSeasonDetails: List<SeriesSeasonInfo> = emptyList(),
@@ -178,6 +179,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var storedPinHash: String = ""
     private var progressTickJob: Job? = null
     private var trailerPrefetchDeferred: Deferred<YouTubeStreamResult?>? = null
+    private var movieDetailJob: Job? = null
+    private var movieDetailRelatedJob: Job? = null
     private var prefetchedTrailerYtId: String? = null
     private var prefetchedTrailerStream: YouTubeStreamResult? = null
     private var lastLaunchedTrailer: MovieTrailerItem? = null
@@ -1246,13 +1249,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openMovieDetail(movie: MovieCatalogItem) {
+        loadMovieDetailInternal(movie, pushCurrentToStack = true)
+    }
+
+    private fun loadMovieDetailInternal(movie: MovieCatalogItem, pushCurrentToStack: Boolean) {
+        movieDetailJob?.cancel()
+        movieDetailJob = null
+        movieDetailRelatedJob?.cancel()
+        movieDetailRelatedJob = null
         trailerPrefetchDeferred?.cancel()
         trailerPrefetchDeferred = null
         prefetchedTrailerYtId = null
         prefetchedTrailerStream = null
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            val updatedStack = if (pushCurrentToStack) {
+                val cur = state.selectedMovie
+                if (cur != null && cur.id != movie.id) {
+                    (state.movieDetailStack.filterNot { it.id == cur.id } + cur).takeLast(20)
+                } else {
+                    state.movieDetailStack
+                }
+            } else {
+                state.movieDetailStack
+            }
+            state.copy(
                 selectedMovie = movie,
+                movieDetailStack = updatedStack,
                 movieTrailers = emptyList(),
                 movieSeasons = emptyList(),
                 movieSeasonDetails = emptyList(),
@@ -1270,7 +1292,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 movieDetailLoading = true
             )
         }
-        viewModelScope.launch {
+        movieDetailRelatedJob = viewModelScope.launch {
             val related = MoviesRepository.getRelatedMovies(appContext, movie)
             _uiState.update { state ->
                 if (state.selectedMovie?.id == movie.id) {
@@ -1282,10 +1304,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else state
             }
         }
-        viewModelScope.launch {
-            val trailersDeferred = viewModelScope.launch {
+        movieDetailJob = viewModelScope.launch {
+            val trailersDeferred = launch {
                 val trailers = MoviesRepository.getTrailers(movie.name, movie.releaseYear, movie.isSeries)
-                _uiState.update { it.copy(movieTrailers = trailers) }
+                _uiState.update { state ->
+                    if (state.selectedMovie?.id == movie.id) state.copy(movieTrailers = trailers) else state
+                }
                 // Silently pre-extract top trailer stream in background and share the Deferred on tap
                 trailers.firstOrNull()?.let { topTrailer ->
                     trailerPrefetchDeferred?.cancel()
@@ -1318,13 +1342,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val epsInSeason = cleanEpisodes.filter { it.season == info.season }
                     info.copy(readyLinksCount = epsInSeason.count { it.linkCount > 0 })
                 }
-                _uiState.update {
-                    it.copy(
-                        movieSeasons = epResult.seasonNumbers,
-                        movieSeasonDetails = cleanSeasonDetails,
-                        movieEpisodes = cleanEpisodes,
-                        movieStreams = cleanEpStreams
-                    )
+                _uiState.update { state ->
+                    if (state.selectedMovie?.id == movie.id) {
+                        state.copy(
+                            movieSeasons = epResult.seasonNumbers,
+                            movieSeasonDetails = cleanSeasonDetails,
+                            movieEpisodes = cleanEpisodes,
+                            movieStreams = cleanEpStreams
+                        )
+                    } else state
                 }
                 if (cleanEpStreams.isNotEmpty()) {
                     cleanEpStreams
@@ -1338,22 +1364,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .filter { !isTorrentStream(it) }
             }
             trailersDeferred.join()
-            _uiState.update { it.copy(movieStreams = rawStreams, movieDetailLoading = false) }
+            _uiState.update { state ->
+                if (state.selectedMovie?.id == movie.id) {
+                    state.copy(movieStreams = rawStreams, movieDetailLoading = false)
+                } else state
+            }
         }
     }
 
     fun closeMovieDetail() {
+        val stack = _uiState.value.movieDetailStack
+        val previous = stack.lastOrNull()
+        if (previous != null) {
+            _uiState.update { it.copy(movieDetailStack = stack.dropLast(1)) }
+            loadMovieDetailInternal(previous, pushCurrentToStack = false)
+        } else {
+            clearMovieDetail()
+        }
+    }
+
+    fun clearMovieDetail() {
+        movieDetailJob?.cancel()
+        movieDetailJob = null
+        movieDetailRelatedJob?.cancel()
+        movieDetailRelatedJob = null
         trailerPrefetchDeferred?.cancel()
         trailerPrefetchDeferred = null
+        prefetchedTrailerYtId = null
+        prefetchedTrailerStream = null
         _uiState.update {
             it.copy(
                 selectedMovie = null,
+                movieDetailStack = emptyList(),
+                movieTrailers = emptyList(),
+                movieSeasons = emptyList(),
                 movieSeasonDetails = emptyList(),
+                movieEpisodes = emptyList(),
+                movieStreams = emptyList(),
                 movieFranchiseItems = emptyList(),
                 movieRelatedByGenre = emptyList(),
                 movieRelatedGenres = emptyList(),
                 selectedEpisodeId = null,
                 episodeStreamsLoading = false,
+                movieDetailLoading = false,
                 inlineTrailer = null,
                 inlineTrailerStream = null,
                 inlineTrailerLoading = false,
