@@ -96,7 +96,7 @@ object StreamExtractor {
         "ouo.io", "ouo.press", "gplinks", "shrinkme", "droplink", "tnlink",
         "rocklinks", "cuty.io", "streamtape", "dood", "filemoon", "mixdrop",
         "voe.sx", "send.cm", "krakenfiles", "downloadshr", "dlshr.php",
-        "downloadkutty", "kuttyload", "moviespage", "downloadpage", "fastbytes", "onestream"
+        "downloadkutty", "kuttyload", "moviespage", "dubpage", "dubmv", "downloadpage", "fastbytes", "onestream"
     )
 
     private class SimpleCookieJar {
@@ -1157,7 +1157,9 @@ object StreamExtractor {
                     txt.contains("fast server") || txt.contains("watch online") ||
                     txt.contains("click here") || txt == "download" || txt.startsWith("download ") ||
                     "/download/" in lower || "/downloads/" in lower || "/file/" in lower ||
-                    (("moviesda" in baseUrl.lowercase(Locale.US) || "isaidub" in baseUrl.lowercase(Locale.US) || "kuttymovies" in baseUrl.lowercase(Locale.US)) &&
+                    (("moviesda" in baseUrl.lowercase(Locale.US) || "isaidub" in baseUrl.lowercase(Locale.US) || "kuttymovies" in baseUrl.lowercase(Locale.US) ||
+                        "dubpage" in baseUrl.lowercase(Locale.US) || "dubmv" in baseUrl.lowercase(Locale.US) ||
+                        "moviespage" in baseUrl.lowercase(Locale.US) || "downloadkutty" in baseUrl.lowercase(Locale.US)) &&
                         (txt.contains("1080p") || txt.contains("full hd") || txt.contains("fhd") || txt.contains("720p") || txt.contains("480p") || txt.contains("hd") || txt.contains("mp4") || txt.contains("original")))
                 ) score += 440
                 if (score >= 420) {
