@@ -82,7 +82,9 @@ object StreamExtractor {
         "drive.google.com", "drive.usercontent.google.com", "docs.google.com",
         "pixeldrain.com", "pixeldrain.dev", "pixeldrain.net", "gofile.io", "buzzheavier.com",
         "archive.org", "mediafire.com", "dropbox.com", "dl.dropboxusercontent.com",
-        "workers.dev", "r2.dev", "googleusercontent.com", "b-cdn.net", "bunnycdn"
+        "workers.dev", "r2.dev", "googleusercontent.com", "b-cdn.net", "bunnycdn",
+        "ranoz.gg", "akirabox.com", "vikingfile.com", "qiwi.gg", "send.now",
+        "datanodes.to", "1cloudfile.com"
     )
     private val KNOWN_WRAPPER_HOSTS = listOf(
         "gdflix", "gdtot", "driveleech", "driveseed", "hubcloud", "filepress",
@@ -90,13 +92,15 @@ object StreamExtractor {
         "cyberloom", "stackmint", "inkvoyage", "messycloud", "juicybits",
         "vik1ngfile", "vikingfile", "katfile", "rapidgator", "nitroflare",
         "drop.download", "1fichier", "uploady", "uploadev", "hexupload",
-        "streamwish", "wishonly", "hlswish", "filelions", "vidhide", "lulustream",
-        "streamhg", "uqload", "vidoza", "streamsb", "filesdl", "usersdrive",
-        "megaup", "clicknupload", "racaty", "letsupload", "terabox", "1024terabox",
-        "ouo.io", "ouo.press", "gplinks", "shrinkme", "droplink", "tnlink",
-        "rocklinks", "cuty.io", "streamtape", "dood", "filemoon", "mixdrop",
-        "voe.sx", "send.cm", "krakenfiles", "downloadshr", "dlshr.php",
-        "downloadkutty", "kuttyload", "moviespage", "dubpage", "dubmv", "downloadpage", "fastbytes", "onestream"
+        "streamwish", "wishonly", "hlswish", "embedwish", "swishsrv",
+        "filelions", "vidhide", "lulustream", "streamhg", "uqload", "vidoza",
+        "streamsb", "filesdl", "usersdrive", "megaup", "clicknupload", "racaty",
+        "letsupload", "terabox", "1024terabox", "ouo.io", "ouo.press", "gplinks",
+        "shrinkme", "droplink", "tnlink", "rocklinks", "cuty.io", "streamtape",
+        "dood", "ds2play", "vidmoly", "filemoon", "mixdrop", "voe.sx", "send.cm",
+        "krakenfiles", "downloadshr", "dlshr.php", "downloadkutty", "kuttyload",
+        "moviespage", "dubpage", "dubmv", "downloadpage", "fastbytes", "onestream",
+        "filecrypt", "modijiurl"
     )
 
     private class SimpleCookieJar {
@@ -274,7 +278,9 @@ object StreamExtractor {
                 val headers = LinkedHashMap<String, String>()
                 if (currentReferer.isNotEmpty()) {
                     headers["Referer"] = currentReferer
-                    ConnectivityRepository.deriveOrigin(currentReferer)?.let { headers["Origin"] = it }
+                    if (pendingPostUrl != null) {
+                        ConnectivityRepository.deriveOrigin(currentReferer)?.let { headers["Origin"] = it }
+                    }
                 }
                 ConnectivityRepository.getMergedCookieHeader(activeTarget)?.let { jar.ingestCookieHeader(it, activeTarget) }
                 val cookieHdr = jar.toHeader(activeTarget)
@@ -307,8 +313,23 @@ object StreamExtractor {
                         val ct = resp.header("Content-Type").orEmpty()
                         val disp = resp.header("Content-Disposition").orEmpty()
                         val cl = resp.header("Content-Length")?.trim()?.toLongOrNull() ?: -1L
+                        val peekSample = if (resp.isSuccessful) {
+                            runCatching { resp.peekBody(512).string() }.getOrDefault("").trimStart()
+                        } else ""
+                        val lowPeek = peekSample.lowercase(Locale.US)
+                        val looksLikeHtmlOrError = lowPeek.startsWith("<!doctype") ||
+                            lowPeek.startsWith("<html") ||
+                            lowPeek.startsWith("<head") ||
+                            lowPeek.startsWith("<body") ||
+                            lowPeek.startsWith("<script") ||
+                            lowPeek.startsWith("<?xml") ||
+                            lowPeek.startsWith("{\"error") ||
+                            lowPeek.startsWith("{\"status\":\"error") ||
+                            lowPeek == "file not found" ||
+                            lowPeek.startsWith("not found")
+                        val isTinyNonPlaylistStub = cl in 0L..1023L && !lowPeek.startsWith("#extm3u")
 
-                        if (resp.isSuccessful && isBinaryMediaContentType(ct, disp, activeTarget)) {
+                        if (resp.isSuccessful && !looksLikeHtmlOrError && !isTinyNonPlaylistStub && isBinaryMediaContentType(ct, disp, activeTarget)) {
                             finalUrl = activeTarget
                             val dispFile = extractFilenameFromDisposition(disp)
                             if (dispFile.isNotEmpty()) foundFilename = dispFile
@@ -462,8 +483,14 @@ object StreamExtractor {
                 )
             }
 
-            val resolvedOrigin = ConnectivityRepository.deriveOrigin(currentReferer)
-                ?: ConnectivityRepository.deriveOrigin(resolvedUrl)
+            val resolvedLower = resolvedUrl.lowercase(Locale.US)
+            val needsCorsOrigin = ".m3u8" in resolvedLower || ".mpd" in resolvedLower ||
+                "/hls/" in resolvedLower || "master.txt" in resolvedLower ||
+                "netmirror" in resolvedLower || "netfree" in resolvedLower
+            val resolvedOrigin = if (needsCorsOrigin) {
+                ConnectivityRepository.deriveOrigin(currentReferer)
+                    ?: ConnectivityRepository.deriveOrigin(resolvedUrl)
+            } else null
 
             ResolvedStreamResult(
                 ok = true,

@@ -10,6 +10,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.ParserException
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -18,6 +19,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -79,6 +81,9 @@ class MxPlayerController(context: Context) {
     private var onEndedCallback: (() -> Unit)? = null
     private var currentDecoder: DecoderMode = DecoderMode.HW_PLUS
     private var currentBuffer: BufferProfile = BufferProfile.SMOOTH
+    private var lastLoadedItem: MxMediaItem? = null
+    private var lastLoadedResumeSec: Double = 0.0
+    private var lastLoadRetriedCleanHeaders: Boolean = false
 
     @Volatile var onSkipNextRequested: (() -> Unit)? = null
     @Volatile var onSkipPreviousRequested: (() -> Unit)? = null
@@ -305,11 +310,56 @@ class MxPlayerController(context: Context) {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val activeItem = lastLoadedItem
+                val curPos = player.currentPosition.coerceAtLeast(0L)
+                val hasCustomHeaders = activeItem != null && (
+                    !activeItem.streamOrigin.isNullOrBlank() ||
+                        !activeItem.streamReferer.isNullOrBlank()
+                    )
+                if (activeItem != null && hasCustomHeaders && !lastLoadRetriedCleanHeaders && curPos < 2500L) {
+                    val srcLower = activeItem.sourceUrl?.lowercase().orEmpty()
+                    val isPlaylist = ".m3u8" in srcLower || ".mpd" in srcLower || "/hls/" in srcLower
+                    if (!isPlaylist) {
+                        lastLoadRetriedCleanHeaders = true
+                        val strippedItem = activeItem.copy(
+                            streamOrigin = null,
+                            streamReferer = null
+                        )
+                        loadMediaInternal(
+                            item = strippedItem,
+                            decoder = currentDecoder,
+                            bufferProfile = currentBuffer,
+                            resumeSec = lastLoadedResumeSec,
+                            onEnded = onEndedCallback ?: {},
+                            isHeaderRetry = true
+                        )
+                        return
+                    }
+                }
+                val rootCause = generateSequence<Throwable>(error.cause) { it.cause }.take(6).toList()
+                val httpCodeErr = rootCause.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+                val httpErr = rootCause.filterIsInstance<HttpDataSource.HttpDataSourceException>().firstOrNull()
+                val parserErr = rootCause.filterIsInstance<ParserException>().firstOrNull()
+                val diagnosticMsg = when {
+                    httpCodeErr != null -> {
+                        val code = httpCodeErr.responseCode
+                        when (code) {
+                            403, 401 -> "Mirror blocked access (HTTP $code) — try next server"
+                            404, 410 -> "Video link expired or missing (HTTP $code) — try next server"
+                            429 -> "Mirror rate limited (HTTP 429) — try next server"
+                            in 500..599 -> "Mirror server error (HTTP $code) — try next server"
+                            else -> "Mirror returned HTTP $code — try next server"
+                        }
+                    }
+                    parserErr != null -> "Mirror returned invalid media or HTML page instead of video"
+                    httpErr != null -> "Network or SSL error connecting to stream mirror"
+                    else -> error.localizedMessage ?: "Playback error (${error.errorCodeName})"
+                }
                 _snapshot.update {
                     it.copy(
                         isPlaying = false,
                         isBuffering = false,
-                        errorMessage = error.localizedMessage ?: "Playback error (${error.errorCodeName})"
+                        errorMessage = diagnosticMsg
                     )
                 }
             }
@@ -333,6 +383,22 @@ class MxPlayerController(context: Context) {
         resumeSec: Double,
         onEnded: () -> Unit
     ) {
+        loadMediaInternal(item, decoder, bufferProfile, resumeSec, onEnded, isHeaderRetry = false)
+    }
+
+    private fun loadMediaInternal(
+        item: MxMediaItem,
+        decoder: DecoderMode,
+        bufferProfile: BufferProfile,
+        resumeSec: Double,
+        onEnded: () -> Unit,
+        isHeaderRetry: Boolean
+    ) {
+        if (!isHeaderRetry) {
+            lastLoadedItem = item
+            lastLoadedResumeSec = resumeSec
+            lastLoadRetriedCleanHeaders = false
+        }
         onEndedCallback = onEnded
         val player = ensurePlayer(decoder, bufferProfile)
         val src = item.sourceUrl?.trim().orEmpty()

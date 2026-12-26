@@ -532,6 +532,7 @@ private fun MxStudioRoot(
                 onSelectQueueItem = { item -> viewModel.playMediaItem(item) },
                 onRemoveFromQueue = viewModel::removeFromQueue,
                 onSwitchMovieSource = viewModel::switchMovieCandidateStream,
+                onTryNextWorkingSource = viewModel::tryNextCandidateOnPlaybackError,
                 onAddBookmark = viewModel::addBookmarkAtCurrentPosition,
                 onDeleteBookmark = viewModel::deleteBookmark,
                 onImportSubtitleTrack = viewModel::addSubtitleTrackToCurrent,

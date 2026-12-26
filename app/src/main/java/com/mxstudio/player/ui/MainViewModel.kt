@@ -192,6 +192,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lastTorrentLaunch: TorrentLaunchRequest? = null
     private var saveStateJob: Job? = null
     private var storageScanJob: Job? = null
+    private val failedPlayerCandidateIds = LinkedHashSet<String>()
     private val promptPrefs by lazy { appContext.getSharedPreferences("mx_ui_prompts_v1", Context.MODE_PRIVATE) }
 
     private data class TorrentLaunchRequest(
@@ -598,6 +599,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         persistence.saveState(_uiState.value.persisted)
         playerController.stopPlayback()
         cancelTorrentStream()
+        failedPlayerCandidateIds.clear()
         _uiState.update { it.copy(activePlayerRequest = null, isMiniPlayer = false) }
     }
 
@@ -1327,38 +1329,75 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val rawStreams = if (movie.isSeries) {
                 val epResult = MoviesRepository.getSeriesEpisodes(movie, appContext)
                 val cleanEpStreams = epResult.allStreams.filter { !isTorrentStream(it) }
-                val cleanEpisodes = epResult.episodes.map { ep ->
+                var cleanEpisodes = epResult.episodes.map { ep ->
                     val filteredEpStreams = ep.streams.filter { !isTorrentStream(it) }
-                    val top = filteredEpStreams.firstOrNull()
+                    val alignedEpStreams = MoviesRepository.alignStreamsForEpisode(
+                        filteredEpStreams,
+                        season = ep.season,
+                        episode = ep.episode
+                    )
+                    val top = alignedEpStreams.firstOrNull()
                     ep.copy(
                         stream = top ?: ep.stream,
-                        streams = filteredEpStreams,
-                        linkCount = filteredEpStreams.size,
-                        hasDirectStream = filteredEpStreams.isNotEmpty(),
+                        streams = alignedEpStreams,
+                        linkCount = alignedEpStreams.size,
+                        qualityLabel = top?.qualityLabel ?: ep.qualityLabel,
+                        audioLabel = top?.audioLabel ?: ep.audioLabel,
+                        sizeLabel = top?.sizeLabel ?: ep.sizeLabel,
+                        hasDirectStream = alignedEpStreams.isNotEmpty(),
                         hasTorrent = false
                     )
                 }
+
+                // If no episode has links yet, actively fetch Episode 1's links and merge strictly into Episode 1
+                val firstEp = cleanEpisodes.firstOrNull()
+                if (firstEp != null && cleanEpisodes.none { it.linkCount > 0 }) {
+                    val fetchedFirst = MoviesRepository.getStreams(appContext, movie, firstEp.season, firstEp.episode)
+                        .filter { !isTorrentStream(it) }
+                    val alignedFirst = MoviesRepository.alignStreamsForEpisode(
+                        fetchedFirst,
+                        season = firstEp.season,
+                        episode = firstEp.episode
+                    )
+                    if (alignedFirst.isNotEmpty()) {
+                        val top = alignedFirst.first()
+                        cleanEpisodes = cleanEpisodes.map { cur ->
+                            if (cur.id == firstEp.id) {
+                                cur.copy(
+                                    stream = top,
+                                    streams = alignedFirst,
+                                    linkCount = alignedFirst.size,
+                                    qualityLabel = top.qualityLabel,
+                                    audioLabel = top.audioLabel,
+                                    sizeLabel = top.sizeLabel ?: cur.sizeLabel,
+                                    hasDirectStream = true,
+                                    hasTorrent = false
+                                )
+                            } else cur
+                        }
+                    }
+                }
+
                 val cleanSeasonDetails = epResult.seasonInfos.map { info ->
                     val epsInSeason = cleanEpisodes.filter { it.season == info.season }
                     info.copy(readyLinksCount = epsInSeason.count { it.linkCount > 0 })
                 }
+                val initialSelectedEp = cleanEpisodes.firstOrNull { it.linkCount > 0 } ?: cleanEpisodes.firstOrNull()
+                val initialStreams = initialSelectedEp?.streams?.ifEmpty { null }
+                    ?: cleanEpisodes.flatMap { it.streams }.ifEmpty { cleanEpStreams }
+
                 _uiState.update { state ->
                     if (state.selectedMovie?.id == movie.id) {
                         state.copy(
                             movieSeasons = epResult.seasonNumbers,
                             movieSeasonDetails = cleanSeasonDetails,
                             movieEpisodes = cleanEpisodes,
-                            movieStreams = cleanEpStreams
+                            selectedEpisodeId = initialSelectedEp?.id,
+                            movieStreams = initialStreams
                         )
                     } else state
                 }
-                if (cleanEpStreams.isNotEmpty()) {
-                    cleanEpStreams
-                } else {
-                    val firstEp = cleanEpisodes.firstOrNull()
-                    MoviesRepository.getStreams(appContext, movie, firstEp?.season ?: 1, firstEp?.episode ?: 1)
-                        .filter { !isTorrentStream(it) }
-                }
+                initialStreams
             } else {
                 MoviesRepository.getStreams(appContext, movie, 0, 0)
                     .filter { !isTorrentStream(it) }
@@ -1366,7 +1405,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             trailersDeferred.join()
             _uiState.update { state ->
                 if (state.selectedMovie?.id == movie.id) {
-                    state.copy(movieStreams = rawStreams, movieDetailLoading = false)
+                    val activeEpStreams = if (movie.isSeries && state.selectedEpisodeId != null) {
+                        state.movieEpisodes.firstOrNull { it.id == state.selectedEpisodeId }?.streams
+                            ?.takeIf { it.isNotEmpty() } ?: rawStreams
+                    } else rawStreams
+                    state.copy(movieStreams = activeEpStreams, movieDetailLoading = false)
                 } else state
             }
         }
@@ -1520,28 +1563,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     (!ep.stream.pendingResolveUrl.isNullOrBlank() && !isTorrentUrl(ep.stream.pendingResolveUrl))
                 )
 
-            val cachedEpStreams = ep.streams.filter { !isTorrentStream(it) }.ifEmpty {
+            val rawCachedEpStreams = ep.streams.filter { !isTorrentStream(it) }.ifEmpty {
                 if (epHasRealLink) listOf(ep.stream) else emptyList()
+            }
+            val alignedCached = MoviesRepository.alignStreamsForEpisode(
+                rawCachedEpStreams,
+                season = ep.season,
+                episode = ep.episode
+            )
+            val hasExactSingleEpCached = alignedCached.any { st ->
+                st.season == ep.season && st.episode == ep.episode &&
+                    (st.episodeEnd == null || st.episodeEnd == ep.episode)
             }
 
             _uiState.update { st ->
                 st.copy(
                     selectedEpisodeId = ep.id,
-                    episodeStreamsLoading = cachedEpStreams.isEmpty() || !autoPlay,
-                    movieStreams = if (cachedEpStreams.isNotEmpty()) cachedEpStreams else st.movieStreams
+                    episodeStreamsLoading = !hasExactSingleEpCached || !autoPlay,
+                    movieStreams = alignedCached
                 )
             }
 
-            // If user tapped Play and we already have a ready link, launch immediately or refresh when needed
-            val merged = if (autoPlay && cachedEpStreams.isNotEmpty()) {
-                cachedEpStreams
+            // If user tapped Play and we already have an exact single-episode link, launch immediately
+            val merged = if (autoPlay && hasExactSingleEpCached) {
+                alignedCached
             } else {
                 val fetched = MoviesRepository.getStreams(appContext, movie, ep.season, ep.episode)
                     .filter { !isTorrentStream(it) }
-                val seen = HashSet<String>()
-                (cachedEpStreams + fetched).filter { s ->
-                    seen.add("${s.directUrl}|${s.pendingResolveUrl}|${s.title}")
-                }
+                MoviesRepository.alignStreamsForEpisode(
+                    alignedCached + fetched,
+                    season = ep.season,
+                    episode = ep.episode
+                )
             }
 
             _uiState.update { st ->
@@ -1569,7 +1622,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 st.copy(
                     movieEpisodes = updatedEps,
                     movieSeasonDetails = updatedSeasonDetails,
-                    movieStreams = if (merged.isNotEmpty()) merged else st.movieStreams,
+                    movieStreams = merged,
                     episodeStreamsLoading = false
                 )
             }
@@ -1968,118 +2021,325 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private data class VerifiedPlayableStream(
+        val url: String,
+        val referer: String?,
+        val origin: String?,
+        val cookie: String?,
+        val userAgent: String?,
+        val filename: String?,
+        val blockedByCaptcha: Boolean = false
+    )
+
+    private suspend fun probeAndRepairPlayableUrl(
+        initialUrl: String,
+        initialReferer: String?,
+        initialOrigin: String?,
+        initialCookie: String?,
+        initialUserAgent: String?,
+        initialFilename: String?,
+        allowInterstitialResolve: Boolean = true
+    ): VerifiedPlayableStream? = withContext(Dispatchers.IO) {
+        var curUrl = ConnectivityRepository.sanitizeUrl(initialUrl)
+        var curReferer = initialReferer?.takeIf { it.isNotBlank() }
+        var curOrigin = initialOrigin?.takeIf { it.isNotBlank() }
+        var curCookie = initialCookie?.takeIf { it.isNotBlank() }
+        var curUa = initialUserAgent?.takeIf { it.isNotBlank() }
+        var curFilename = initialFilename?.takeIf { it.isNotBlank() }
+
+        fun isCorsStreamingUrl(u: String): Boolean {
+            val low = u.lowercase(Locale.US)
+            return ".m3u8" in low || ".mpd" in low || "/hls/" in low || "master.txt" in low ||
+                "netmirror" in low || "netfree" in low
+        }
+
+        suspend fun runProbe(
+            targetUrl: String,
+            ref: String?,
+            orig: String?,
+            ua: String?
+        ): Pair<Int, Triple<String, String, Long>>? {
+            var active = targetUrl
+            var activeRef = ref
+            for (attempt in 0 until 4) {
+                val res = runCatching {
+                    val reqHeaders = LinkedHashMap<String, String>()
+                    reqHeaders["Range"] = "bytes=0-1023"
+                    if (!ua.isNullOrBlank()) reqHeaders["User-Agent"] = ua
+                    activeRef?.takeIf { it.isNotBlank() }?.let { r ->
+                        reqHeaders["Referer"] = r
+                        if (isCorsStreamingUrl(active)) {
+                            (orig ?: ConnectivityRepository.deriveOrigin(r))?.let { reqHeaders["Origin"] = it }
+                        }
+                    }
+                    ConnectivityRepository.getMergedCookieHeader(active, activeRef)?.let {
+                        reqHeaders["Cookie"] = it
+                    }
+                    ConnectivityRepository.executeManualRequest("GET", active, reqHeaders, timeoutMs = 4000).use { resp ->
+                        val code = resp.code
+                        if (code in 300..399) {
+                            val loc = resp.header("Location")?.trim()
+                            return@use code to Triple("redirect:$loc", "", -1L)
+                        }
+                        val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+                        val cl = resp.header("Content-Length")?.trim()?.toLongOrNull() ?: -1L
+                        val bodyPrefix = runCatching { resp.peekBody(512).string() }.getOrDefault("")
+                        code to Triple(ct, bodyPrefix, cl)
+                    }
+                }.getOrNull() ?: return null
+
+                val (code, triple) = res
+                val (ct, bodyPrefix, cl) = triple
+                if (code in 300..399 && ct.startsWith("redirect:")) {
+                    val rawLoc = ct.removePrefix("redirect:").trim()
+                    val nextLoc = rawLoc.takeIf { it.isNotEmpty() }?.let {
+                        runCatching { java.net.URI.create(active).resolve(it.replace(" ", "%20")).toString() }.getOrNull()
+                    }
+                    if (nextLoc != null && ConnectivityRepository.isPublicHttpUrl(nextLoc)) {
+                        activeRef = active
+                        active = ConnectivityRepository.sanitizeUrl(nextLoc)
+                        curUrl = active
+                        continue
+                    }
+                    return null
+                }
+                return code to Triple(ct, bodyPrefix, cl)
+            }
+            return null
+        }
+
+        val firstProbe = runProbe(curUrl, curReferer, curOrigin, curUa)
+        if (firstProbe != null) {
+            val (code, triple) = firstProbe
+            val (ct, prefix, cl) = triple
+            val trimmedPrefix = prefix.trimStart()
+            val lowPrefix = trimmedPrefix.lowercase(Locale.US)
+            val isManifest = lowPrefix.startsWith("#extm3u")
+            val isHtmlOrTextError = !isManifest && (
+                "text/html" in ct || "xhtml" in ct || "application/json" in ct || "text/plain" in ct ||
+                    lowPrefix.startsWith("<!doctype") || lowPrefix.startsWith("<html") ||
+                    lowPrefix.startsWith("<head") || lowPrefix.startsWith("<script") ||
+                    lowPrefix.startsWith("{\"error") || lowPrefix == "file not found"
+                )
+            val isTinyDeadStub = cl in 0L..511L && !isManifest
+
+            if ((code == 200 || code == 206) && !isHtmlOrTextError && !isTinyDeadStub) {
+                return@withContext VerifiedPlayableStream(
+                    url = curUrl,
+                    referer = curReferer,
+                    origin = if (isCorsStreamingUrl(curUrl)) curOrigin else null,
+                    cookie = curCookie,
+                    userAgent = curUa,
+                    filename = curFilename
+                )
+            }
+
+            if (isHtmlOrTextError && allowInterstitialResolve) {
+                val res = StreamExtractor.resolveDirectLink(curUrl, curReferer ?: curUrl)
+                if (res.ok && !res.finalUrl.isNullOrBlank()) {
+                    return@withContext probeAndRepairPlayableUrl(
+                        initialUrl = res.finalUrl,
+                        initialReferer = res.referer ?: curReferer,
+                        initialOrigin = res.origin,
+                        initialCookie = res.cookie ?: curCookie,
+                        initialUserAgent = res.userAgent ?: curUa,
+                        initialFilename = res.filename ?: curFilename,
+                        allowInterstitialResolve = false
+                    )
+                }
+                if (res.blockedByCaptcha) {
+                    return@withContext VerifiedPlayableStream(
+                        url = curUrl,
+                        referer = curReferer,
+                        origin = curOrigin,
+                        cookie = curCookie,
+                        userAgent = curUa,
+                        filename = curFilename,
+                        blockedByCaptcha = true
+                    )
+                }
+                return@withContext null
+            }
+
+            // Try clean headers (no Origin, no cross-site Referer) when CDN blocks hotlink headers (400/401/403/416)
+            if (code in setOf(400, 401, 403, 416) || isTinyDeadStub) {
+                val cleanAttempts = listOf(
+                    null to ConnectivityRepository.DESKTOP_BROWSER_UA,
+                    ConnectivityRepository.deriveOrigin(curUrl)?.let { "$it/" } to ConnectivityRepository.BROWSER_UA
+                )
+                for ((altRef, altUa) in cleanAttempts) {
+                    val altProbe = runProbe(curUrl, altRef, null, altUa) ?: continue
+                    val (aCode, aTriple) = altProbe
+                    val (aCt, aPrefix, aCl) = aTriple
+                    val aLow = aPrefix.trimStart().lowercase(Locale.US)
+                    val aManifest = aLow.startsWith("#extm3u")
+                    val aHtml = !aManifest && (
+                        "text/html" in aCt || "xhtml" in aCt || "application/json" in aCt ||
+                            aLow.startsWith("<!doctype") || aLow.startsWith("<html") || aLow.startsWith("<script")
+                        )
+                    if ((aCode == 200 || aCode == 206) && !aHtml && !(aCl in 0L..511L && !aManifest)) {
+                        return@withContext VerifiedPlayableStream(
+                            url = curUrl,
+                            referer = altRef,
+                            origin = if (isCorsStreamingUrl(curUrl)) ConnectivityRepository.deriveOrigin(altRef ?: curUrl) else null,
+                            cookie = curCookie,
+                            userAgent = altUa,
+                            filename = curFilename
+                        )
+                    }
+                }
+                if (allowInterstitialResolve && (code == 403 || code == 401)) {
+                    val res = StreamExtractor.resolveDirectLink(curUrl, curReferer ?: curUrl)
+                    if (res.ok && !res.finalUrl.isNullOrBlank()) {
+                        return@withContext probeAndRepairPlayableUrl(
+                            initialUrl = res.finalUrl,
+                            initialReferer = res.referer ?: curReferer,
+                            initialOrigin = res.origin,
+                            initialCookie = res.cookie ?: curCookie,
+                            initialUserAgent = res.userAgent ?: curUa,
+                            initialFilename = res.filename ?: curFilename,
+                            allowInterstitialResolve = false
+                        )
+                    }
+                }
+            }
+
+            if (code >= 400 || isTinyDeadStub) {
+                return@withContext null
+            }
+        }
+
+        // Probe timed out / failed to respond
+        null
+    }
+
+    private suspend fun resolveAndVerifyCandidate(stream: MovieStreamOption): VerifiedPlayableStream? {
+        var finalUrl = stream.directUrl
+        var cookie: String? = null
+        var referer = stream.referer
+        var origin: String? = null
+        var userAgent = stream.userAgent
+        var resolvedFilename = stream.filename
+
+        if (finalUrl.isNullOrBlank() || stream.needsResolve) {
+            val toResolve = stream.pendingResolveUrl ?: stream.directUrl ?: stream.fallbackOpenUrl
+            if (toResolve.isNullOrBlank() || isTorrentUrl(toResolve)) return null
+            val res = StreamExtractor.resolveDirectLink(toResolve, stream.referer)
+            if (res.ok && !res.finalUrl.isNullOrBlank()) {
+                finalUrl = res.finalUrl
+                cookie = res.cookie
+                referer = res.referer ?: referer
+                origin = res.origin
+                userAgent = res.userAgent ?: userAgent
+                resolvedFilename = res.filename ?: resolvedFilename
+            } else if (res.blockedByCaptcha) {
+                return VerifiedPlayableStream(
+                    url = toResolve,
+                    referer = referer,
+                    origin = origin,
+                    cookie = cookie,
+                    userAgent = userAgent,
+                    filename = resolvedFilename,
+                    blockedByCaptcha = true
+                )
+            } else {
+                return null
+            }
+        }
+
+        val candidateUrl = finalUrl ?: return null
+        if (!ConnectivityRepository.isPublicHttpUrl(candidateUrl) || isTorrentUrl(candidateUrl)) return null
+        return probeAndRepairPlayableUrl(
+            initialUrl = candidateUrl,
+            initialReferer = referer,
+            initialOrigin = origin,
+            initialCookie = cookie,
+            initialUserAgent = userAgent,
+            initialFilename = resolvedFilename,
+            allowInterstitialResolve = true
+        )
+    }
+
     fun playMovieStream(
         movie: MovieCatalogItem,
         stream: MovieStreamOption,
         allCandidates: List<MovieStreamOption>,
         episodeCode: String? = null,
-        displayTitleOverride: String? = null
+        displayTitleOverride: String? = null,
+        resetFailures: Boolean = true
     ) {
         if (isTorrentStream(stream)) {
             showToast("Torrent links are disabled — use direct streams")
             return
         }
         cancelTorrentStream()
+        if (resetFailures) {
+            failedPlayerCandidateIds.clear()
+        }
         viewModelScope.launch {
             closeInlineTrailer()
             _uiState.update { it.copy(resolvingStreamId = stream.id) }
-            var finalUrl = stream.directUrl
-            var cookie: String? = null
-            var referer = stream.referer
-            var origin: String? = null
-            var userAgent = stream.userAgent
-            var resolvedFilename = stream.filename
 
-            if (finalUrl.isNullOrBlank() || stream.needsResolve) {
-                val toResolve = stream.pendingResolveUrl ?: stream.directUrl ?: stream.fallbackOpenUrl
-                if (!toResolve.isNullOrBlank()) {
-                    if (isTorrentUrl(toResolve)) {
-                        _uiState.update { it.copy(resolvingStreamId = null) }
-                        showToast("Torrent links are disabled — use direct streams")
-                        return@launch
+            val orderedToTry = buildList {
+                add(stream)
+                for (cand in allCandidates) {
+                    if (cand.id != stream.id && cand.id !in failedPlayerCandidateIds && !isTorrentStream(cand)) {
+                        add(cand)
                     }
-                    val res = StreamExtractor.resolveDirectLink(toResolve, stream.referer)
-                    if (res.ok && !res.finalUrl.isNullOrBlank()) {
-                        finalUrl = res.finalUrl
-                        cookie = res.cookie
-                        referer = res.referer ?: referer
-                        origin = res.origin ?: origin
-                        userAgent = res.userAgent ?: userAgent
-                        resolvedFilename = res.filename ?: resolvedFilename
-                    } else if (res.blockedByCaptcha) {
-                        _uiState.update { it.copy(resolvingStreamId = null) }
-                        showToast("Source requires CAPTCHA verification; try another stream")
-                        return@launch
-                    }
+                    if (size >= 4) break
                 }
-            } else if (ConnectivityRepository.isPublicHttpUrl(finalUrl) && !isTorrentUrl(finalUrl)) {
-                // Fast pre-flight check for pre-populated HTTP URLs (e.g. NetMirror CDN / playlist / HLS)
-                val verified = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val reqHeaders = LinkedHashMap<String, String>()
-                        reqHeaders["Range"] = "bytes=0-511"
-                        referer?.takeIf { it.isNotBlank() }?.let { ref ->
-                            reqHeaders["Referer"] = ref
-                            ConnectivityRepository.deriveOrigin(ref)?.let { reqHeaders["Origin"] = it }
-                        }
-                        ConnectivityRepository.getMergedCookieHeader(finalUrl, referer)?.let {
-                            reqHeaders["Cookie"] = it
-                        }
-                        ConnectivityRepository.executeManualRequest("GET", finalUrl!!, reqHeaders, timeoutMs = 3000).use { resp ->
-                            val ct = resp.header("Content-Type").orEmpty().lowercase()
-                            val bodyPrefix = if ("text/" in ct || "json" in ct || "html" in ct) {
-                                resp.body?.string()?.take(2048).orEmpty()
-                            } else ""
-                            Triple(resp.code, ct, bodyPrefix to resp.header("Location"))
-                        }
-                    }.getOrNull()
+            }
+
+            var winningStream: MovieStreamOption? = null
+            var winningVerified: VerifiedPlayableStream? = null
+            var sawCaptcha = false
+
+            for (cand in orderedToTry) {
+                if (cand.id != stream.id) {
+                    _uiState.update { it.copy(resolvingStreamId = cand.id) }
                 }
-                if (verified != null) {
-                    val (code, ct, pair) = verified
-                    val (prefix, loc) = pair
-                    val isManifest = prefix.trimStart().startsWith("#EXTM3U", ignoreCase = true)
-                    val isBlockedOrWrapper = code == 401 || code == 403 || code in 300..399 ||
-                        (!isManifest && ("text/html" in ct || "application/json" in ct || "text/plain" in ct))
-                    if (isBlockedOrWrapper) {
-                        val candidateToResolve = if (code in 300..399 && !loc.isNullOrBlank()) {
-                            runCatching { java.net.URI.create(finalUrl).resolve(loc).toString() }.getOrDefault(finalUrl!!)
-                        } else finalUrl!!
-                        val res = StreamExtractor.resolveDirectLink(candidateToResolve, referer ?: finalUrl)
-                        if (res.ok && !res.finalUrl.isNullOrBlank()) {
-                            finalUrl = res.finalUrl
-                            cookie = res.cookie
-                            referer = res.referer ?: referer
-                            origin = res.origin ?: origin
-                            userAgent = res.userAgent ?: userAgent
-                            resolvedFilename = res.filename ?: resolvedFilename
-                        } else if (res.blockedByCaptcha) {
-                            _uiState.update { it.copy(resolvingStreamId = null) }
-                            showToast("Source requires CAPTCHA verification; try another stream")
-                            return@launch
-                        } else if (code == 401 || code == 403 || "text/html" in ct || "application/json" in ct) {
-                            finalUrl = null
-                        }
-                    }
+                val verified = resolveAndVerifyCandidate(cand)
+                if (verified != null && !verified.blockedByCaptcha) {
+                    winningStream = cand
+                    winningVerified = verified
+                    break
+                } else {
+                    failedPlayerCandidateIds.add(cand.id)
+                    if (verified?.blockedByCaptcha == true) sawCaptcha = true
                 }
             }
 
             _uiState.update { it.copy(resolvingStreamId = null) }
-            if (finalUrl.isNullOrBlank()) {
-                val hasTorrentFallback = !stream.infoHash.isNullOrBlank() || !stream.magnetUri.isNullOrBlank()
-                if (hasTorrentFallback) {
-                    startInAppTorrentStream(movie, stream, allCandidates, episodeCode, displayTitleOverride)
-                    return@launch
-                }
-                showToast("Stream link unavailable on this mirror; try the next server")
+            val activeStream = winningStream
+            val verified = winningVerified
+            if (activeStream == null || verified == null) {
+                showToast(
+                    if (sawCaptcha) "Source requires CAPTCHA verification; try another stream"
+                    else "Stream link unavailable on tried mirrors; try another server"
+                )
                 return@launch
             }
+            if (activeStream.id != stream.id) {
+                showToast("Primary link unavailable — playing ${activeStream.providerName}")
+            }
+
+            val finalUrl = verified.url
+            val referer = verified.referer
+            val userAgent = verified.userAgent
+            val resolvedFilename = verified.filename
             if (isTorrentUrl(finalUrl)) {
-                startInAppTorrentStream(movie, stream.copy(directUrl = null, pendingResolveUrl = finalUrl, isTorrentFile = true), allCandidates, episodeCode, displayTitleOverride)
+                startInAppTorrentStream(
+                    movie,
+                    activeStream.copy(directUrl = null, pendingResolveUrl = finalUrl, isTorrentFile = true),
+                    allCandidates,
+                    episodeCode,
+                    displayTitleOverride
+                )
                 return@launch
             }
 
             val mergedCookie = listOfNotNull(
-                cookie?.takeIf { it.isNotBlank() },
+                verified.cookie?.takeIf { it.isNotBlank() },
                 ConnectivityRepository.getMergedCookieHeader(finalUrl, referer)
             ).flatMap { it.split(';') }
                 .map { it.trim() }
@@ -2088,13 +2348,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .takeIf { it.isNotEmpty() }
                 ?.entries?.joinToString("; ") { "${it.key}=${it.value}" }
 
-            val resolvedOrigin = origin
-                ?: ConnectivityRepository.deriveOrigin(referer)
-                ?: if (".m3u8" in finalUrl.lowercase() || "/hls/" in finalUrl.lowercase() ||
-                    stream.sourceAddon.contains("NetMirror", ignoreCase = true)
-                ) {
-                    ConnectivityRepository.deriveOrigin(finalUrl)
-                } else null
+            val finalLow = finalUrl.lowercase(Locale.US)
+            val needsCorsOrigin = ".m3u8" in finalLow || ".mpd" in finalLow ||
+                "/hls/" in finalLow || "master.txt" in finalLow ||
+                activeStream.sourceAddon.contains("NetMirror", ignoreCase = true)
+            val resolvedOrigin = if (needsCorsOrigin) {
+                verified.origin
+                    ?: ConnectivityRepository.deriveOrigin(referer)
+                    ?: ConnectivityRepository.deriveOrigin(finalUrl)
+            } else null
 
             cancelTorrentStream()
             val selectedEp = if (episodeCode == null && _uiState.value.selectedEpisodeId != null) {
@@ -2104,7 +2366,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "S${ep.season.toString().padStart(2, '0')}E${ep.episode.toString().padStart(2, '0')}"
             }
             val savedProg = if (resolvedEpCode == null) _uiState.value.persisted.movieProgressMap[movie.id] else null
-            val idx = allCandidates.indexOfFirst { it.id == stream.id }.coerceAtLeast(0)
+            val idx = allCandidates.indexOfFirst { it.id == activeStream.id }.coerceAtLeast(0)
             val mediaId = if (resolvedEpCode != null) "movie-${movie.id}-ep-$resolvedEpCode" else "movie-${movie.id}"
             val resolvedTitle = displayTitleOverride
                 ?: selectedEp?.let { "${movie.name} · $resolvedEpCode" }
@@ -2112,14 +2374,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val item = MediaItem(
                 id = mediaId,
                 title = resolvedTitle,
-                artist = stream.providerName,
-                album = "${stream.qualityLabel} · ${stream.audioLabel}",
+                artist = activeStream.providerName,
+                album = "${activeStream.qualityLabel} · ${activeStream.audioLabel}",
                 filename = resolvedFilename ?: "$resolvedTitle.mkv",
                 folder = movie.catalogSource,
                 kind = MediaKind.VIDEO,
                 resumeSec = savedProg?.resumeSec ?: 0.0,
-                resolution = stream.qualityLabel,
-                codec = stream.audioLabel,
+                resolution = activeStream.qualityLabel,
+                codec = activeStream.audioLabel,
                 thumbnailUrl = movie.posterUrl ?: movie.backgroundUrl,
                 sourceUrl = finalUrl,
                 streamReferer = referer,
@@ -2142,7 +2404,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val target = req.candidateStreams.getOrNull(index) ?: return
         val epCode = req.item.id.substringAfter("-ep-", "").takeIf { it.isNotBlank() }
         val titleOverride = if (epCode != null) req.item.title else null
-        playMovieStream(movie, target, req.candidateStreams, episodeCode = epCode, displayTitleOverride = titleOverride)
+        failedPlayerCandidateIds.remove(target.id)
+        playMovieStream(
+            movie,
+            target,
+            req.candidateStreams,
+            episodeCode = epCode,
+            displayTitleOverride = titleOverride,
+            resetFailures = false
+        )
+    }
+
+    fun tryNextCandidateOnPlaybackError() {
+        val req = _uiState.value.activePlayerRequest ?: return
+        val movie = req.movieMeta ?: return
+        val cur = req.candidateStreams.getOrNull(req.activeCandidateIndex)
+        if (cur != null) failedPlayerCandidateIds.add(cur.id)
+        if (failedPlayerCandidateIds.size >= 4) return
+        val next = req.candidateStreams.firstOrNull { cand ->
+            cand.id !in failedPlayerCandidateIds && !isTorrentStream(cand)
+        } ?: return
+        val epCode = req.item.id.substringAfter("-ep-", "").takeIf { it.isNotBlank() }
+        val titleOverride = if (epCode != null) req.item.title else null
+        playMovieStream(
+            movie = movie,
+            stream = next,
+            allCandidates = req.candidateStreams,
+            episodeCode = epCode,
+            displayTitleOverride = titleOverride,
+            resetFailures = false
+        )
     }
 
     // ==================== SETTINGS, CONNECTIVITY & MIRRORS ====================

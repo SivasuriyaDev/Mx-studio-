@@ -147,14 +147,28 @@ fun MovieDetailScreen(
         uiState.selectedEpisodeId
     ) {
         val selectedEp = uiState.movieEpisodes.firstOrNull { it.id == uiState.selectedEpisodeId }
-        val baseList = if (movie.isSeries && selectedEp != null && selectedEp.season != selectedSeason) {
-            val fromSeasonEps = seasonEpisodes.flatMap { it.streams }
-            val seen = HashSet<String>()
-            fromSeasonEps.filter { s ->
-                seen.add("${s.directUrl}|${s.pendingResolveUrl}|${s.infoHash}|${s.magnetUri}|${s.title}")
-            }.ifEmpty { uiState.movieStreams }
-        } else {
-            uiState.movieStreams
+        val baseList = when {
+            movie.isSeries && selectedEp != null && selectedEp.season == selectedSeason -> {
+                if (selectedEp.streams.isNotEmpty()) {
+                    selectedEp.streams
+                } else {
+                    uiState.movieStreams.filter { st ->
+                        st.season == selectedEp.season && (
+                            st.episode == null ||
+                                (st.episode == selectedEp.episode && (st.episodeEnd == null || st.episodeEnd == selectedEp.episode)) ||
+                                (st.episodeEnd != null && selectedEp.episode in st.episode..st.episodeEnd)
+                            )
+                    }
+                }
+            }
+            movie.isSeries -> {
+                val fromSeasonEps = seasonEpisodes.flatMap { it.streams }
+                val seen = HashSet<String>()
+                fromSeasonEps.filter { s ->
+                    seen.add("${s.directUrl}|${s.pendingResolveUrl}|${s.infoHash}|${s.magnetUri}|${s.title}")
+                }.ifEmpty { uiState.movieStreams }
+            }
+            else -> uiState.movieStreams
         }
         baseList.filter { st ->
             val dLow = st.directUrl?.lowercase().orEmpty()

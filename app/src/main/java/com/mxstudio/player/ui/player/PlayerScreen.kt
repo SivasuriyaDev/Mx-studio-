@@ -204,6 +204,7 @@ fun PlayerScreen(
     onSelectQueueItem: (MediaItem) -> Unit,
     onRemoveFromQueue: (String) -> Unit,
     onSwitchMovieSource: (Int) -> Unit,
+    onTryNextWorkingSource: (() -> Unit)? = null,
     onAddBookmark: (Double, String) -> Unit,
     onDeleteBookmark: (String) -> Unit,
     onImportSubtitleTrack: (SubtitleTrack) -> Unit,
@@ -344,10 +345,21 @@ fun PlayerScreen(
         }
     }
 
-    // Auto-fallback to embedded in-app YouTube stage if direct trailer stream errors out
-    LaunchedEffect(snapshot.errorMessage, item.id) {
-        if (snapshot.errorMessage != null && item.id.startsWith("trailer-") && onFallbackYouTubeTrailer != null) {
-            onFallbackYouTubeTrailer(item.id)
+    // Auto-fallback to embedded in-app YouTube stage or next working movie mirror if startup fails
+    var lastAutoFailedUrl by remember(item.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(snapshot.errorMessage, item.id, item.sourceUrl) {
+        if (snapshot.errorMessage != null) {
+            if (item.id.startsWith("trailer-") && onFallbackYouTubeTrailer != null) {
+                onFallbackYouTubeTrailer(item.id)
+            } else if (
+                snapshot.positionMs < 3000L &&
+                request.candidateStreams.size > 1 &&
+                onTryNextWorkingSource != null &&
+                lastAutoFailedUrl != item.sourceUrl
+            ) {
+                lastAutoFailedUrl = item.sourceUrl
+                onTryNextWorkingSource()
+            }
         }
     }
 
@@ -813,8 +825,14 @@ fun PlayerScreen(
                                         Text("In-App Player")
                                     }
                                 } else if (request.candidateStreams.size > 1) {
-                                    Button(onClick = { activeSheet = PlayerSheetType.AUDIO_AND_SOURCES }) {
-                                        Text("Switch Server")
+                                    Button(onClick = {
+                                        val nextIdx = (request.activeCandidateIndex + 1) % request.candidateStreams.size
+                                        onSwitchMovieSource(nextIdx)
+                                    }) {
+                                        Text("Next Server")
+                                    }
+                                    OutlinedButton(onClick = { activeSheet = PlayerSheetType.AUDIO_AND_SOURCES }) {
+                                        Text("Servers")
                                     }
                                 }
                                 OutlinedButton(onClick = onCloseCompletely) {
