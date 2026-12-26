@@ -107,7 +107,12 @@ object MoviesRepository {
         "nl", "yt", "fans", "pizza", "vet", "cz", "wtf", "org", "ink", "cfd",
         "lol", "bz", "gs", "tax", "lat", "pics", "win", "cloud", "vip", "party", "rsvp"
     )
-    private val TAMILBLASTERS_TLDS = listOf("dad", "shop", "store", "love", "art", "click", "bond", "cam", "lol", "top", "fans", "ink", "pics", "cfd", "lat", "vip", "bid")
+    private val TAMILBLASTERS_TLDS = listOf(
+        "dad", "makeup", "skin", "boats", "autos", "shop", "store", "love", "art", "click",
+        "bond", "cam", "lol", "top", "fans", "ink", "pics", "cfd", "lat", "vip", "bid",
+        "hair", "party", "rsvp", "wiki", "icu", "xyz", "one", "pro", "fun", "life", "live",
+        "buzz", "casa", "rest", "sbs", "quest", "cyou", "de", "uk", "io", "ws", "re", "wf", "tf"
+    )
     private val NETMIRROR_CANDIDATES = listOf(
         "https://net20.cc", "https://net22.cc", "https://net50.cc", "https://net51.cc",
         "https://netfree2.cc", "https://netfree.cc", "https://netmirror.app",
@@ -238,28 +243,51 @@ object MoviesRepository {
     }
 
     private val IGNORED_TOPIC_HOSTS = listOf(
-        "1tamilmv.", "tamilmv.", "imdb.com", "youtube.com", "youtu.be", "facebook.com",
-        "twitter.com", "x.com", "instagram.com", "imgur.com", "imgbb.com", "ibb.co",
-        "postimg.cc", "postimages.org", "pixelbb.", "pixhost.", "imgbox.", "t.me", "telegram."
+        "1tamilmv.", "tamilmv.", "1tamilblasters.", "tamilblasters.",
+        "imdb.com", "youtube.com", "youtu.be", "facebook.com", "twitter.com", "x.com",
+        "instagram.com", "whatsapp.com", "wa.me", "reddit.com", "pinterest.", "discord.",
+        "imgur.com", "imgbb.com", "ibb.co", "postimg.cc", "postimages.org", "pixelbb.",
+        "pixhost.", "imgbox.", "fastpic.", "radikal.", "imagebam.", "imx.to",
+        "turboimagehost.", "picstate.", "acidimg.", "flickr.com", "tinypic.", "giphy.com",
+        "gravatar.com", "wp.com", "prnt.sc", "gyazo.com", "t.me", "telegram.",
+        "wikipedia.org", "themoviedb.org", "letterboxd.com", "rottentomatoes.com",
+        "justwatch.com", "bookmyshow.com", "subscene.", "opensubtitles."
+    )
+
+    private val UNSTREAMABLE_OR_DEAD_HOSTS = listOf(
+        "zippyshare.", "openload.", "oload.", "verystream.", "streamango.", "rapidvideo.",
+        "fembed.", "femax20.", "vanfem.", "embedsito.", "uptobox.", "uptostream.",
+        "anonfiles.", "bayfiles.", "letsupload.", "nitroflare.", "rapidgator.", "katfile.",
+        "turbobit.", "ddownload.", "alfafile.", "tezfiles.", "keep2share.", "k2s.cc",
+        "1fichier.", "filefactory.", "uploaded.net", "ul.to", "depositfiles.", "sendspace.",
+        "mega.nz", "mega.co.nz", "terabox", "1024terabox", "teraboxapp", "diskwala.",
+        "mdisk.", "pdisk.", "racaty.", "clicknupload.", "drop.download"
     )
 
     private val KNOWN_DIRECT_HOSTS = listOf(
         "drive.google.com", "drive.usercontent.google.com", "docs.google.com",
-        "pixeldrain.com", "pixeldrain.dev", "pixeldrain.net", "gofile.io", "buzzheavier.com",
+        "pixeldrain.com", "pixeldrain.dev", "pixeldrain.net", "gofile.io",
+        "buzzheavier.com", "bzzhr.co", "fuckingfast.co",
         "archive.org", "mediafire.com", "dropbox.com", "workers.dev", "r2.dev",
         "googleusercontent.com", "b-cdn.net", "bunnycdn", "ranoz.gg", "akirabox.com",
-        "vikingfile.com", "qiwi.gg", "send.now", "datanodes.to", "1cloudfile.com"
+        "vikingfile.com", "vik1ngfile.com", "qiwi.gg", "send.now", "datanodes.to", "1cloudfile.com"
     )
 
     private val KNOWN_WRAPPER_HOSTS = listOf(
         "gdflix", "gdtot", "driveleech", "driveseed", "hubcloud", "filepress", "appdrive",
         "kolop", "sharer.pw", "filebee", "vcloud", "gdlink", "ouo.io", "ouo.press", "gplinks",
-        "vik1ngfile", "vikingfile", "katfile", "rapidgator", "nitroflare", "drop.download",
-        "1fichier", "uploady", "uploadev", "hexupload", "streamwish", "wishonly", "hlswish",
-        "embedwish", "swishsrv", "filelions", "vidhide", "lulustream", "streamhg", "uqload",
-        "vidoza", "streamsb", "filesdl", "usersdrive", "megaup", "clicknupload", "racaty",
-        "letsupload", "terabox", "1024terabox", "streamtape", "dood", "ds2play", "vidmoly",
-        "filemoon", "mixdrop", "voe.sx", "send.cm", "cyberloom", "stackmint", "downloadshr",
+        "vik1ngfile", "vikingfile", "uploady", "uploadev", "hexupload",
+        "streamwish", "wishonly", "hlswish", "embedwish", "swishsrv",
+        "flaswish", "obeywish", "awish", "dwish",
+        "filelions", "fviplions", "alions", "dlions", "mlions", "peytonepre", "ryderjet",
+        "vidhide", "vidhidepro", "vidhidevip", "dhtpre", "movearnpre",
+        "lulustream", "luluvdo", "streamhg", "hglink", "haxloppd", "cavernopen", "cybervynx",
+        "uqload", "vidoza", "streamsb", "filesdl", "usersdrive", "megaup",
+        "streamtape", "tapewithadblock", "shavetape",
+        "dood", "ds2play", "d000d", "do0od", "vidmoly", "filemoon", "moonmov", "kerapoxy",
+        "mixdrop", "voe.sx", "send.cm", "upstream.to", "upns.pro", "upns.live",
+        "rpmvid", "p2pplay", "seekstreaming", "mp4upload",
+        "cyberloom", "stackmint", "downloadshr",
         "kuttyload", "downloadkutty", "moviespage", "dubpage", "dubmv", "fastbytes", "onestream",
         "filecrypt", "droplink", "tnlink", "rocklinks", "shrinkme", "modijiurl", "krakenfiles"
     )
@@ -2738,22 +2766,52 @@ object MoviesRepository {
                 ?.text()?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
             val topicSeasonHint = extractTopicSeasonHint("$topicHeading $usedUrl")
             val defaultSeason = topicSeasonHint ?: 1
-            val scope = doc.select(
-                "article .cPost_contentWrap, div[data-role=commentContent], div.ipsSpoiler_contents, .ipsType_richText, .entry-content, article"
-            ).ifEmpty { doc.select("body") }
+            // Isolate post body cleanly so WordPress related posts, tags, categories, and comments don't leak into links
+            val scope = doc.select("article .cPost_contentWrap, div[data-role=commentContent], div.ipsSpoiler_contents, .ipsType_richText")
+                .ifEmpty { doc.select(".entry-content, .post-content, .td-post-content, .single-content, .post_content") }
+                .ifEmpty { doc.select("article") }
+                .ifEmpty { doc.select("body") }
+            scope.select(
+                ".sharedaddy, .jp-relatedposts, .yarpp-related, .related-posts, .related_posts, " +
+                    ".post-tags, .tags-links, .cat-links, .entry-meta, .entry-footer, " +
+                    ".post-navigation, .nav-links, #comments, .comments-area, nav, aside, footer, " +
+                    ".author-box, .ipsPageHeader, .ipsBreadcrumb"
+            ).remove()
+
             val provider = if ("tamilblasters" in usedUrl) "1TamilBlasters" else "1TamilMV"
             val seen = LinkedHashSet<String>()
             val seenHashes = LinkedHashSet<String>()
 
+            fun isForumRedirectEndpoint(lowUrl: String): Boolean =
+                "/go/" in lowUrl || "/link/" in lowUrl || "/redirect/" in lowUrl ||
+                    "?url=" in lowUrl || "?link=" in lowUrl || "?go=" in lowUrl ||
+                    "dl.php" in lowUrl || "getlink" in lowUrl
+
+            fun isNonVideoNoiseText(lowSignal: String): Boolean =
+                "trailer" in lowSignal || "teaser" in lowSignal || "sample" in lowSignal ||
+                    "how to download" in lowSignal || "join telegram" in lowSignal ||
+                    "report broken" in lowSignal || "dmca" in lowSignal || "subtitle" in lowSignal
+
             // 1. Scan all anchors, IPS attachments, magnet links, and embedded iframes/video sources
-            for (el in scope.select("a[href], a.ipsAttachLink[href], [data-href], [data-url], iframe[src], video source[src], video[src]")) {
-                val rawHref = (
-                    el.absUrl("href")
-                        .ifBlank { el.attr("href") }
-                        .ifBlank { el.absUrl("data-href") }
-                        .ifBlank { el.absUrl("data-url") }
-                        .ifBlank { el.absUrl("src") }
-                    ).trim()
+            for (el in scope.select("a[href], a.ipsAttachLink[href], [data-href], [data-url], [data-link], a[data-scrambled-url], iframe[src], iframe[data-src], video source[src], video[src]")) {
+                var rawHref = (
+                    if (el.hasAttr("data-scrambled-url")) {
+                        val b64 = el.attr("data-scrambled-url").trim()
+                        runCatching {
+                            var padded = b64.replace('-', '+').replace('_', '/')
+                            while (padded.length % 4 != 0) padded += "="
+                            String(java.util.Base64.getDecoder().decode(padded), java.nio.charset.StandardCharsets.UTF_8).trim()
+                        }.getOrDefault("")
+                    } else ""
+                    ).ifBlank {
+                        el.absUrl("href")
+                            .ifBlank { el.attr("href") }
+                            .ifBlank { el.absUrl("data-href") }
+                            .ifBlank { el.absUrl("data-url") }
+                            .ifBlank { el.absUrl("data-link") }
+                            .ifBlank { el.absUrl("src") }
+                            .ifBlank { el.absUrl("data-src") }
+                    }.trim()
                 if (rawHref.isEmpty()) continue
                 val contextText = extractLocalSegmentText(el)
                 val combinedCtx = "$contextText ${sanitizeUrlPathForTag(rawHref)}".trim()
@@ -2808,18 +2866,30 @@ object MoviesRepository {
                 }
 
                 if (!ConnectivityRepository.isPublicHttpUrl(rawHref)) continue
+                if (!isTorrentUrl(rawHref.lowercase(Locale.US))) {
+                    StreamExtractor.unwrapRedirectUrlParams(rawHref)?.let { unwrapped ->
+                        if (ConnectivityRepository.isPublicHttpUrl(unwrapped)) rawHref = unwrapped
+                    }
+                }
                 val lower = rawHref.lowercase(Locale.US)
                 val host = runCatching { URI.create(ConnectivityRepository.sanitizeUrl(rawHref)).host?.lowercase(Locale.US) }.getOrNull() ?: continue
                 val isAttachmentTorrent = isTorrentUrl(lower)
-                if (!isAttachmentTorrent && IGNORED_TOPIC_HOSTS.any { it in host }) continue
-                if (Regex(".*\\.(jpg|jpeg|png|gif|webp|svg|ico|css|js)(?:[?#]|$).*").matches(lower)) continue
+                if (!isAttachmentTorrent) {
+                    val isForumHost = "tamilmv." in host || "tamilblasters." in host
+                    if (isForumHost && !isForumRedirectEndpoint(lower)) continue
+                    if (!isForumHost && IGNORED_TOPIC_HOSTS.any { it in host }) continue
+                    if (UNSTREAMABLE_OR_DEAD_HOSTS.any { it in host }) continue
+                }
+                if (Regex(".*\\.(jpg|jpeg|png|gif|webp|svg|ico|css|js|srt|vtt|ass|sub|zip|rar|7z|exe|apk|pdf|txt|nfo)(?:[?#]|$).*").matches(lower)) continue
+                if (isNonVideoNoiseText("$contextText $lower".lowercase(Locale.US))) continue
                 if (!seen.add(rawHref)) continue
 
                 val isGDrive = "drive.google.com" in host || "drive.usercontent.google.com" in host
                 val isDirectHost = isGDrive || KNOWN_DIRECT_HOSTS.any { it in host }
                 val isWrapper = KNOWN_WRAPPER_HOSTS.any { it in host }
                 val signal = "$contextText $lower".lowercase(Locale.US)
-                val mentionsDirect = isAttachmentTorrent ||
+                val isIframeEmbed = el.tagName().equals("iframe", true) || el.tagName().equals("video", true) || el.tagName().equals("source", true)
+                val mentionsDirect = isAttachmentTorrent || isIframeEmbed ||
                     "drive" in signal || "direct" in signal || "download" in signal ||
                     "watch" in signal || "online" in signal || "stream" in signal ||
                     "ep" in signal || "s0" in signal || "1080p" in signal || "720p" in signal ||
@@ -2895,12 +2965,15 @@ object MoviesRepository {
             val pm = plainUrlRe.matcher(rawText)
             var extraPlainCount = 0
             while (pm.find() && extraPlainCount < 16) {
-                val cand = pm.group(0)?.trimEnd('.', ',', ';', ']') ?: continue
+                var cand = pm.group(0)?.trimEnd('.', ',', ';', ']') ?: continue
                 if (!ConnectivityRepository.isPublicHttpUrl(cand)) continue
+                StreamExtractor.unwrapRedirectUrlParams(cand)?.let { unwrapped ->
+                    if (ConnectivityRepository.isPublicHttpUrl(unwrapped)) cand = unwrapped
+                }
                 val lowC = cand.lowercase(Locale.US)
                 if (isTorrentUrl(lowC)) continue
                 val cHost = runCatching { URI.create(ConnectivityRepository.sanitizeUrl(cand)).host?.lowercase(Locale.US) }.getOrNull() ?: continue
-                if (IGNORED_TOPIC_HOSTS.any { it in cHost }) continue
+                if (IGNORED_TOPIC_HOSTS.any { it in cHost } || UNSTREAMABLE_OR_DEAD_HOSTS.any { it in cHost }) continue
                 val isUsefulDirect = VIDEO_EXTRACT_RE.matcher(cand).find() ||
                     "drive.google.com" in cHost ||
                     KNOWN_DIRECT_HOSTS.any { it in cHost } ||
@@ -2956,9 +3029,71 @@ object MoviesRepository {
                 }
             }
         }
-        // Strictly return Direct links FIRST, then Torrents/Magnets as fallback
-        return directOut.sortedByDescending { streamPriorityTier(it) * 1000 + it.qualityRank } +
-            torrentOut.sortedByDescending { it.qualityRank }
+
+        // 4. Fast parallel liveness & playability pre-check on direct/wrapper HTTP links:
+        //    Prunes dead 404/deleted/expired links and promotes live direct/unpacked streams to the top!
+        val verifiedDirectOut = mutableListOf<MovieStreamOption>()
+        val verifiedAliveScore = HashMap<String, Int>()
+        if (directOut.isNotEmpty()) {
+            val sortedCandidates = directOut.sortedByDescending { st ->
+                val hostBoost = when {
+                    !st.directUrl.isNullOrBlank() -> 200
+                    KNOWN_DIRECT_HOSTS.any { h -> st.pendingResolveUrl.orEmpty().lowercase(Locale.US).contains(h) } -> 120
+                    else -> 40
+                }
+                hostBoost + st.qualityRank
+            }
+            val toProbe = sortedCandidates.take(14)
+            val rest = sortedCandidates.drop(14)
+            val precheckMap = withTimeoutOrNull(4_400L) {
+                coroutineScope {
+                    toProbe.map { st ->
+                        async {
+                            val target = st.directUrl ?: st.pendingResolveUrl.orEmpty()
+                            val res = runCatching { StreamExtractor.fastPrecheckLink(target, st.referer) }.getOrNull()
+                            st.id to res
+                        }
+                    }.awaitAll().toMap()
+                }
+            }.orEmpty()
+
+            for (st in toProbe) {
+                val res = precheckMap[st.id]
+                if (res?.isDead == true) {
+                    // Drop confirmed dead/deleted/404 links so they are never attached
+                    continue
+                }
+                val promotedMedia = res?.directMediaUrl?.takeIf { ConnectivityRepository.isPublicHttpUrl(it) }
+                if (promotedMedia != null) {
+                    val mLow = promotedMedia.lowercase(Locale.US)
+                    val newBadge = if (".m3u8" in mLow || "/hls/" in mLow) "Verified HLS" else "Verified Direct"
+                    verifiedAliveScore[st.id] = 300
+                    verifiedDirectOut.add(
+                        st.copy(
+                            directUrl = promotedMedia,
+                            pendingResolveUrl = null,
+                            needsResolve = false,
+                            referer = res.referer ?: st.referer,
+                            filename = res.filename ?: st.filename,
+                            sizeLabel = st.sizeLabel ?: res.sizeLabel,
+                            attachmentTag = newBadge,
+                            displayTitle = st.displayTitle.replace(st.attachmentTag ?: "Direct Link", newBadge)
+                        )
+                    )
+                } else {
+                    if (res?.isVerifiedAlive == true) {
+                        verifiedAliveScore[st.id] = 150
+                    }
+                    verifiedDirectOut.add(st)
+                }
+            }
+            verifiedDirectOut.addAll(rest)
+        }
+
+        // Strictly return Verified Direct links FIRST, then Live Host links, then Torrents/Magnets as fallback
+        return verifiedDirectOut.sortedByDescending {
+            streamPriorityTier(it) * 1000 + (verifiedAliveScore[it.id] ?: 0) + it.qualityRank
+        } + torrentOut.sortedByDescending { it.qualityRank }
     }
 
     private suspend fun search1TamilMv(
@@ -3146,14 +3281,24 @@ object MoviesRepository {
         val origin = resolveWorkingMirrorOrigin("tamilblasters", context)
             ?: fetchWithMirrorFailover("tamilblasters", "/", context, timeoutMs = 5200, allowWebViewOnBackup = true)?.first
             ?: return emptyList()
+        val originHost = runCatching { URI.create(origin).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
 
         val topicCandidates = mutableListOf<Pair<Int, String>>()
         val seenUrls = HashSet<String>()
 
-        fun considerCandidate(text: String, href: String) {
+        fun considerCandidate(text: String, rawHref: String) {
+            val href = rawHref.substringBefore('#').trim()
             if (text.isEmpty() || !ConnectivityRepository.isPublicHttpUrl(href)) return
             val lowHref = href.lowercase(Locale.US)
-            if ("/category/" in lowHref || "/tag/" in lowHref || "/page/" in lowHref || "?s=" in lowHref) return
+            val candHost = runCatching { URI.create(ConnectivityRepository.sanitizeUrl(href)).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+            if ("tamilblasters" !in candHost && (originHost.isEmpty() || candHost != originHost)) return
+            if (lowHref.trimEnd('/') == origin.trimEnd('/').lowercase(Locale.US)) return
+            if ("/category/" in lowHref || "/tag/" in lowHref || "/page/" in lowHref || "?s=" in lowHref ||
+                "/author/" in lowHref || "/wp-content/" in lowHref || "/wp-admin/" in lowHref ||
+                "/wp-login" in lowHref || "/feed" in lowHref || "/privacy" in lowHref ||
+                "/dmca" in lowHref || "/contact" in lowHref || "/terms" in lowHref ||
+                "/forums/forum/" in lowHref
+            ) return
             if (!seenUrls.add(href)) return
             var sc = maxOf(
                 scoreSearchTitleMatch(text, clean, year),
@@ -3162,12 +3307,18 @@ object MoviesRepository {
             )
             if (sc >= 4) {
                 if (seriesMode && SERIES_MARKER_RE.matcher(text).find()) sc += 2
+                if (season > 0) {
+                    val hint = extractTopicSeasonHint(text)
+                    if (hint == season) sc += 4
+                    else if (hint != null && hint != season) sc -= 3
+                }
                 topicCandidates.add(sc to href)
             }
         }
 
         val candidatePaths = LinkedHashSet<String>().apply {
-            variants.forEach { v -> add("/?s=${encodeUrl(v)}") }
+            variants.take(2).forEach { v -> add("/?s=${encodeUrl(v)}") }
+            add("/index.php?/search/&q=${encodeUrl(clean)}&quick=1&type=forums_topic&search_in=titles&sortby=newest")
             if (seriesMode) {
                 add("/category/tamil-web-series/")
                 add("/category/web-series/")
@@ -3189,7 +3340,7 @@ object MoviesRepository {
                     if (raw.startsWith("[")) JSONArray(raw) else null
                 }.getOrNull()
             }
-            val htmlTasks = candidatePaths.take(5).map { path ->
+            val htmlTasks = candidatePaths.take(6).map { path ->
                 async { fetchHtmlSmart("$origin$path", "$origin/", 5000, allowWebView = true) }
             }.awaitAll()
 
@@ -3205,7 +3356,11 @@ object MoviesRepository {
             for (html in htmlTasks) {
                 if (html.isNullOrBlank()) continue
                 val doc = runCatching { Jsoup.parse(html, origin) }.getOrNull() ?: continue
-                for (a in doc.select("h2 a[href], h3 a[href], .entry-title a[href], article a[href], a[href]")) {
+                val primaryAnchors = doc.select(
+                    "h2 a[href], h3 a[href], .entry-title a[href], .post-title a[href], li.ipsDataItem h4 a[href], a[href*=/topic/]"
+                )
+                val anchors = primaryAnchors.ifEmpty { doc.select("article a[href]") }
+                for (a in anchors) {
                     considerCandidate(
                         a.text().ifBlank { a.attr("title") }.replace(Regex("\\s+"), " ").trim(),
                         a.absUrl("href").trim()
@@ -3215,7 +3370,12 @@ object MoviesRepository {
         }
 
         if (topicCandidates.isEmpty()) {
-            for ((t, u) in searchSiteViaDuckDuckGo("tamilblasters", clean, year, listOf("1tamilblasters.dad", "1tamilblasters"))) {
+            val ddgHints = listOfNotNull(
+                originHost.takeIf { it.isNotEmpty() },
+                "1tamilblasters.dad",
+                "1tamilblasters"
+            ).distinct()
+            for ((t, u) in searchSiteViaDuckDuckGo("tamilblasters", clean, year, ddgHints)) {
                 considerCandidate(t, u)
             }
         }

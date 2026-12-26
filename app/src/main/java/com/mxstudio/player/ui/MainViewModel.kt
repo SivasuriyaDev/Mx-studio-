@@ -2286,7 +2286,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (cand.id != stream.id && cand.id !in failedPlayerCandidateIds && !isTorrentStream(cand)) {
                         add(cand)
                     }
-                    if (size >= 4) break
+                    if (size >= 6) break
                 }
             }
 
