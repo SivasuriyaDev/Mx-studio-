@@ -188,6 +188,39 @@ object ConnectivityRepository {
         .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.COMPATIBLE_TLS, ConnectionSpec.CLEARTEXT))
         .build()
 
+    private val imageHeaderInterceptor = okhttp3.Interceptor { chain ->
+        val original = chain.request()
+        val host = original.url.host.lowercase(Locale.US)
+        val builder = original.newBuilder()
+        if (original.header("User-Agent").isNullOrBlank()) {
+            builder.header("User-Agent", DESKTOP_BROWSER_UA)
+        }
+        if (original.header("Accept").isNullOrBlank()) {
+            builder.header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+        }
+        if (original.header("Referer").isNullOrBlank()) {
+            val inferredReferer = when {
+                "imdb.com" in host || "media-imdb.com" in host || "media-amazon.com" in host -> "https://www.imdb.com/"
+                "tmdb.org" in host -> "https://www.themoviedb.org/"
+                "tamilblasters" in host || "tamilmv" in host || "moviesda" in host ||
+                    "isaidub" in host || "kuttymovies" in host || "aoneroom" in host ||
+                    "netmirror" in host || "netfree" in host -> "https://${original.url.host}/"
+                else -> null
+            }
+            if (inferredReferer != null) {
+                builder.header("Referer", inferredReferer)
+            }
+        }
+        chain.proceed(builder.build())
+    }
+
+    val imageClient: OkHttpClient = client.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .addInterceptor(imageHeaderInterceptor)
+        .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.COMPATIBLE_TLS, ConnectionSpec.CLEARTEXT))
+        .build()
+
     fun init(context: Context) {
         appContext = context.applicationContext
         getSettings()

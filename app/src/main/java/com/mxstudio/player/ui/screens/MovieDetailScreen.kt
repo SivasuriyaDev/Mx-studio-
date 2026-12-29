@@ -77,6 +77,7 @@ import com.mxstudio.player.model.MovieTrailerItem
 import com.mxstudio.player.model.SeriesEpisodeOption
 import com.mxstudio.player.ui.MxUiState
 import com.mxstudio.player.ui.components.InlineTrailerPlayer
+import com.mxstudio.player.ui.components.MovieArtworkImage
 import com.mxstudio.player.ui.theme.JetBrainsMonoFamily
 import com.mxstudio.player.ui.theme.MxAmber
 import com.mxstudio.player.ui.theme.MxAmberLight
@@ -252,15 +253,16 @@ fun MovieDetailScreen(
                             .fillMaxWidth()
                             .height(332.dp)
                     ) {
-                        val bg = movie.backgroundUrl ?: movie.posterUrl
-                        if (!bg.isNullOrBlank()) {
-                            AsyncImage(
-                                model = bg,
-                                contentDescription = movie.name,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
+                        MovieArtworkImage(
+                            primaryUrl = movie.backgroundUrl ?: movie.posterUrl,
+                            fallbackUrl = movie.posterUrl,
+                            imdbId = movie.imdbId ?: movie.id.takeIf { it.startsWith("tt") },
+                            title = movie.name,
+                            contentDescription = movie.name,
+                            contentScale = ContentScale.Crop,
+                            isBackdrop = true,
+                            modifier = Modifier.fillMaxSize()
+                        )
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -336,16 +338,16 @@ fun MovieDetailScreen(
                                     .background(MxSurface2)
                                     .border(1.dp, MxAmber.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
                             ) {
-                                if (!movie.posterUrl.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = movie.posterUrl,
-                                        contentDescription = movie.name,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Icon(Icons.Filled.Movie, contentDescription = null, tint = MxAmber, modifier = Modifier.align(Alignment.Center))
-                                }
+                                MovieArtworkImage(
+                                    primaryUrl = movie.posterUrl,
+                                    fallbackUrl = movie.backgroundUrl,
+                                    imdbId = movie.imdbId ?: movie.id.takeIf { it.startsWith("tt") },
+                                    title = movie.name,
+                                    contentDescription = movie.name,
+                                    contentScale = ContentScale.Crop,
+                                    isBackdrop = false,
+                                    modifier = Modifier.fillMaxSize()
+                                )
                             }
                             Spacer(Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -1341,23 +1343,16 @@ private fun RelatedMovieCard(
                     shape = RoundedCornerShape(12.dp)
                 )
         ) {
-            if (!item.posterUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = item.posterUrl,
-                    contentDescription = item.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Filled.Movie,
-                    contentDescription = item.name,
-                    tint = MxTextMuted,
-                    modifier = Modifier
-                        .size(28.dp)
-                        .align(Alignment.Center)
-                )
-            }
+            MovieArtworkImage(
+                primaryUrl = item.posterUrl,
+                fallbackUrl = item.backgroundUrl,
+                imdbId = item.imdbId ?: item.id.takeIf { it.startsWith("tt") },
+                title = item.name,
+                contentDescription = item.name,
+                contentScale = ContentScale.Crop,
+                isBackdrop = false,
+                modifier = Modifier.fillMaxSize()
+            )
             if (highlightLabel != null) {
                 Surface(
                     color = MxAmber,

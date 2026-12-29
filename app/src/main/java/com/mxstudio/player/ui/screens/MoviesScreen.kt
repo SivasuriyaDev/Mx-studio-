@@ -76,9 +76,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.mxstudio.player.model.MovieCatalogItem
 import com.mxstudio.player.ui.MxUiState
+import com.mxstudio.player.ui.components.MovieArtworkImage
 import com.mxstudio.player.ui.components.MxStudioHeader
 import com.mxstudio.player.ui.components.studioTopGlow
 import com.mxstudio.player.ui.theme.JetBrainsMonoFamily
@@ -411,6 +411,9 @@ fun MoviesScreen(
             }
 
             // Compact Search Field (scrolls cleanly with page)
+            val effectiveDiscoverSort = if (isDiscoverFiltered && dbSort == "newest" && activeQuickFilter.sort != "newest") {
+                activeQuickFilter.sort
+            } else dbSort
             OutlinedTextField(
                 value = uiState.movieSearchQuery,
                 onValueChange = {
@@ -422,7 +425,7 @@ fun MoviesScreen(
                             if (isDiscoverFiltered) activeQuickFilter.decade else dbDecade,
                             if (isDiscoverFiltered) activeQuickFilter.genre else dbGenre,
                             if (isDiscoverFiltered) activeQuickFilter.minRating else dbMinRating,
-                            dbSort,
+                            effectiveDiscoverSort,
                             it,
                             1
                         )
@@ -441,7 +444,7 @@ fun MoviesScreen(
                                     if (isDiscoverFiltered) activeQuickFilter.decade else dbDecade,
                                     if (isDiscoverFiltered) activeQuickFilter.genre else dbGenre,
                                     if (isDiscoverFiltered) activeQuickFilter.minRating else dbMinRating,
-                                    dbSort,
+                                    effectiveDiscoverSort,
                                     "",
                                     1
                                 )
@@ -867,15 +870,16 @@ private fun HeroBannerCard(
             .clickable(onClick = onClick)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            val img = movie.backgroundUrl ?: movie.posterUrl
-            if (!img.isNullOrBlank()) {
-                AsyncImage(
-                    model = img,
-                    contentDescription = movie.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+            MovieArtworkImage(
+                primaryUrl = movie.backgroundUrl ?: movie.posterUrl,
+                fallbackUrl = movie.posterUrl,
+                imdbId = movie.imdbId ?: movie.id.takeIf { it.startsWith("tt") },
+                title = movie.name,
+                contentDescription = movie.name,
+                contentScale = ContentScale.Crop,
+                isBackdrop = true,
+                modifier = Modifier.fillMaxSize()
+            )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1069,21 +1073,16 @@ private fun MoviePosterCard(
                 .background(MxSurface2)
                 .border(1.dp, MxBorder.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
         ) {
-            if (!movie.posterUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = movie.posterUrl,
-                    contentDescription = movie.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Filled.Movie,
-                    contentDescription = movie.name,
-                    tint = MxAmber,
-                    modifier = Modifier.align(Alignment.Center).size(36.dp)
-                )
-            }
+            MovieArtworkImage(
+                primaryUrl = movie.posterUrl,
+                fallbackUrl = movie.backgroundUrl,
+                imdbId = movie.imdbId ?: movie.id.takeIf { it.startsWith("tt") },
+                title = movie.name,
+                contentDescription = movie.name,
+                contentScale = ContentScale.Crop,
+                isBackdrop = false,
+                modifier = Modifier.fillMaxSize()
+            )
 
             // Bottom subtle vignette for legibility
             Box(

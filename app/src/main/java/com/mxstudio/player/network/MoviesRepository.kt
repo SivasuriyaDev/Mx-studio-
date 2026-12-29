@@ -24,6 +24,7 @@ import org.jsoup.Jsoup
 import java.io.File
 import java.net.URI
 import java.net.URLEncoder
+import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.regex.Pattern
@@ -484,6 +485,12 @@ object MoviesRepository {
     @Volatile
     private var lastDailySyncAt = 0L
 
+    private fun currentCalendarYear(): Int =
+        Calendar.getInstance().get(Calendar.YEAR).coerceAtLeast(2025)
+
+    fun isDailySyncStale(): Boolean =
+        lastDailySyncAt <= 0L || (System.currentTimeMillis() - lastDailySyncAt) > 6L * 60L * 60L * 1000L
+
     fun ensureInitialized(context: Context) {
         if (initialized) return
         synchronized(dbLock) {
@@ -618,10 +625,26 @@ object MoviesRepository {
         }
     }
 
+    private fun shouldUpgradeImageUrl(existing: String, incoming: String): Boolean {
+        val incSan = sanitizeImgUrl(incoming)
+        if (incSan.isEmpty()) return false
+        val exSan = sanitizeImgUrl(existing)
+        if (exSan.isEmpty()) return true
+        val exLow = exSan.lowercase(Locale.US)
+        val incLow = incSan.lowercase(Locale.US)
+        if (exLow == incLow) return false
+        val exWeak = isWeakPosterUrl(exSan) || isStaleMirrorUrl(existing)
+        val incStrong = !isWeakPosterUrl(incSan)
+        if (exWeak && incStrong) return true
+        // Upgrade MediaFusion poster URLs to reliable Metahub / IMDb / TMDb URLs when available
+        if ("mediafusion.elfhosted.com" in exLow && "mediafusion.elfhosted.com" !in incLow) return true
+        return false
+    }
+
     private fun upsertRecordLocked(raw: JSONObject): Boolean {
         val id = raw.optString("i", "").trim()
         val name = raw.optString("n", "").trim()
-        val year = raw.optInt("y", 2025)
+        val year = raw.optInt("y", currentCalendarYear())
         val cat = raw.optString("c", "tm").trim()
         if (id.isEmpty() || name.isEmpty()) return false
         val family = if (cat == "ts" || cat == "ds") "series" else "movie"
@@ -634,26 +657,60 @@ object MoviesRepository {
             familyTitleYearIndex[normKey] = targetId
             return true
         }
-        if (existing.optString("p").isEmpty() && raw.optString("p").isNotEmpty()) existing.put("p", raw.optString("p"))
-        if (existing.optString("b").isEmpty() && raw.optString("b").isNotEmpty()) existing.put("b", raw.optString("b"))
-        if (existing.optString("topicUrl").isEmpty() && raw.optString("topicUrl").isNotEmpty()) existing.put("topicUrl", raw.optString("topicUrl"))
-        if (raw.optBoolean("daily", false)) existing.put("daily", true)
+        val incPoster = raw.optString("p", "")
+        if (shouldUpgradeImageUrl(existing.optString("p", ""), incPoster)) {
+            existing.put("p", sanitizeImgUrl(incPoster))
+        }
+        val incBg = raw.optString("b", "")
+        if (shouldUpgradeImageUrl(existing.optString("b", ""), incBg)) {
+            existing.put("b", sanitizeImgUrl(incBg))
+        }
+        val exTopic = existing.optString("topicUrl", "")
+        val incTopic = raw.optString("topicUrl", "")
+        if ((exTopic.isEmpty() || isStaleMirrorUrl(exTopic)) && incTopic.isNotEmpty()) {
+            existing.put("topicUrl", rewriteAnySourceUrlToActiveMirror(incTopic))
+        }
+        if (existing.optString("d", "").isBlank() && raw.optString("d", "").isNotBlank()) {
+            existing.put("d", raw.optString("d"))
+        }
+        if (existing.optString("r", "").isBlank() && raw.optString("r", "").isNotBlank()) {
+            existing.put("r", raw.optString("r"))
+        }
+        if (existing.optString("rt", "").isBlank() && raw.optString("rt", "").isNotBlank()) {
+            existing.put("rt", raw.optString("rt"))
+        }
+        if ((existing.optJSONArray("g")?.length() ?: 0) == 0 && (raw.optJSONArray("g")?.length() ?: 0) > 0) {
+            existing.put("g", raw.optJSONArray("g"))
+        }
+        if (raw.optBoolean("daily", false)) {
+            existing.put("daily", true)
+            val incAdded = raw.optLong("addedAt", 0L)
+            if (incAdded > existing.optLong("addedAt", 0L)) existing.put("addedAt", incAdded)
+        }
         return false
     }
 
     private fun toCatalogItem(rec: JSONObject): MovieCatalogItem {
         val id = rec.optString("i")
         val name = rec.optString("n")
-        val year = rec.optInt("y", 2025)
+        val year = rec.optInt("y", currentCalendarYear())
         val cat = rec.optString("c", "tm")
         val isImdb = id.startsWith("tt")
         val isSeries = cat == "ts" || cat == "ds"
         val isDubbed = cat == "dm" || cat == "ds"
         var p = sanitizeImgUrl(rec.optString("p", ""))
-        if (p.isEmpty() && isImdb) p = "https://images.metahub.space/poster/medium/$id/img"
+        if ((p.isEmpty() || "mediafusion.elfhosted.com" in p.lowercase(Locale.US)) && isImdb) {
+            p = "https://images.metahub.space/poster/medium/$id/img"
+        }
         var b = sanitizeImgUrl(rec.optString("b", ""))
-        if (b.isEmpty() && isImdb) b = "https://images.metahub.space/background/medium/$id/img"
+        if ((b.isEmpty() || "mediafusion.elfhosted.com" in b.lowercase(Locale.US)) && isImdb) {
+            b = "https://images.metahub.space/background/medium/$id/img"
+        }
         if (b.isEmpty()) b = p
+        val topicUrl = rec.optString("topicUrl", "")
+            .trim()
+            .takeIf { it.isNotBlank() }
+            ?.let { rewriteAnySourceUrlToActiveMirror(it) }
 
         val (label, audioBadge, contentCat) = when (cat) {
             "ts" -> Triple("Tamil Series", "TAMIL", "tamil_series")
@@ -671,7 +728,7 @@ object MoviesRepository {
             id = id,
             imdbId = id.takeIf { isImdb },
             imdbUrl = if (isImdb) "https://www.imdb.com/title/$id/" else null,
-            topicUrl = rec.optString("topicUrl", "").takeIf { it.isNotBlank() },
+            topicUrl = topicUrl,
             name = name,
             posterUrl = p.takeIf { it.isNotBlank() },
             backgroundUrl = b.takeIf { it.isNotBlank() },
@@ -738,7 +795,8 @@ object MoviesRepository {
             )
 
         val daily = mutableListOf<MovieCatalogItem>()
-        val banners = mutableListOf<MovieCatalogItem>()
+        val strongBanners = mutableListOf<MovieCatalogItem>()
+        val fallbackBanners = mutableListOf<MovieCatalogItem>()
         val tm = mutableListOf<MovieCatalogItem>()
         val ts = mutableListOf<MovieCatalogItem>()
         val dm = mutableListOf<MovieCatalogItem>()
@@ -749,9 +807,16 @@ object MoviesRepository {
             val c = r.optString("c", "tm")
             val y = r.optInt("y", 2020)
             val item = toCatalogItem(r)
-            if ((r.optBoolean("daily", false) || y >= 2025) && daily.size < 36) {
+            if ((r.optBoolean("daily", false) || y >= 2025) && daily.size < 40) {
                 daily.add(item)
-                if (!item.posterUrl.isNullOrBlank() && banners.size < 10) banners.add(item)
+                val heroImg = item.backgroundUrl ?: item.posterUrl
+                if (!heroImg.isNullOrBlank()) {
+                    if (!isWeakPosterUrl(heroImg) && strongBanners.size < 10) {
+                        strongBanners.add(item)
+                    } else if (fallbackBanners.size < 10) {
+                        fallbackBanners.add(item)
+                    }
+                }
             }
             if (c == "tm" && tm.size < 36) tm.add(item)
             if (c == "ts" && ts.size < 30) ts.add(item)
@@ -764,6 +829,9 @@ object MoviesRepository {
                 marvel.add(item)
             }
         }
+        val banners = (strongBanners + fallbackBanners)
+            .distinctBy { it.id }
+            .take(10)
 
         val topRated = allRecs
             .sortedByDescending { it.optString("r", "0").toDoubleOrNull() ?: 0.0 }
@@ -843,7 +911,7 @@ object MoviesRepository {
                                 val m = metas.optJSONObject(i) ?: continue
                                 val id = m.optString("id")
                                 val name = m.optString("name")
-                                val yr = parseYear(m.optString("releaseInfo", "2026"))
+                                val yr = parseYear(m.optString("releaseInfo", currentCalendarYear().toString()))
                                 if (id.startsWith("tt") && name.isNotBlank()) {
                                     val rec = JSONObject().apply {
                                         put("i", id); put("n", name); put("y", yr); put("c", "tm")
@@ -866,7 +934,7 @@ object MoviesRepository {
                             val rec = JSONObject().apply {
                                 put("i", item.id)
                                 put("n", item.name)
-                                put("y", item.releaseYear?.toIntOrNull() ?: 2026)
+                                put("y", item.releaseYear?.toIntOrNull() ?: currentCalendarYear())
                                 put("c", if (item.isSeries) (if (item.isDubbed) "ds" else "ts") else (if (item.isDubbed) "dm" else "tm"))
                                 item.posterUrl?.let { put("p", it) }
                                 item.backgroundUrl?.let { put("b", it) }
@@ -883,6 +951,7 @@ object MoviesRepository {
             mfTask.await()
             siteTask.await()
         }
+        runCatching { enrichMissingArtwork(maxItems = 14) }
         lastDailySyncAt = System.currentTimeMillis()
         persistDynamicRecords(context)
         newlyAdded
@@ -1191,15 +1260,35 @@ object MoviesRepository {
                 val liveItems = liveWebTask.await()
                 val imdbItems = imdbTask.await()
 
+                // Attach matched IMDb posters to posterless live-scraped movies before upserting
+                val enrichedLive = if (imdbItems.isNotEmpty()) {
+                    liveItems.map { siteMovie ->
+                        if (!siteMovie.posterUrl.isNullOrBlank()) siteMovie
+                        else {
+                            val matchedImdb = imdbItems.firstOrNull { im ->
+                                !im.posterUrl.isNullOrBlank() &&
+                                    scoreSearchTitleMatch(im.name, siteMovie.name, siteMovie.releaseYear) >= 5
+                            }
+                            if (matchedImdb != null) {
+                                siteMovie.copy(
+                                    imdbId = siteMovie.imdbId ?: matchedImdb.imdbId,
+                                    posterUrl = matchedImdb.posterUrl,
+                                    backgroundUrl = siteMovie.backgroundUrl ?: matchedImdb.backgroundUrl ?: matchedImdb.posterUrl
+                                )
+                            } else siteMovie
+                        }
+                    }
+                } else liveItems
+
                 // Merge live website catalog hits FIRST so newly released/site-only movies are guaranteed to appear with live topicUrl
-                if (liveItems.isNotEmpty()) {
+                if (enrichedLive.isNotEmpty()) {
                     synchronized(dbLock) {
-                        for (siteMovie in liveItems) {
+                        for (siteMovie in enrichedLive) {
                             val key = "${normalizeTitle(siteMovie.name)}::${siteMovie.releaseYear.orEmpty()}"
                             val rec = JSONObject().apply {
                                 put("i", siteMovie.id)
                                 put("n", siteMovie.name)
-                                put("y", siteMovie.releaseYear?.toIntOrNull() ?: 2026)
+                                put("y", siteMovie.releaseYear?.toIntOrNull() ?: currentCalendarYear())
                                 put("c", if (siteMovie.isSeries) (if (siteMovie.isDubbed) "ds" else "ts") else (if (siteMovie.isDubbed) "dm" else "tm"))
                                 siteMovie.posterUrl?.let { put("p", it) }
                                 siteMovie.backgroundUrl?.let { put("b", it) }
@@ -1215,12 +1304,11 @@ object MoviesRepository {
                             }
                             if (existingIdx >= 0) {
                                 val cur = out[existingIdx]
-                                if (cur.topicUrl.isNullOrBlank() && !siteMovie.topicUrl.isNullOrBlank()) {
-                                    out[existingIdx] = cur.copy(
-                                        topicUrl = siteMovie.topicUrl,
-                                        posterUrl = cur.posterUrl ?: siteMovie.posterUrl
-                                    )
-                                }
+                                out[existingIdx] = cur.copy(
+                                    topicUrl = cur.topicUrl ?: siteMovie.topicUrl,
+                                    posterUrl = if (!cur.posterUrl.isNullOrBlank() && !isWeakPosterUrl(cur.posterUrl)) cur.posterUrl else (siteMovie.posterUrl ?: cur.posterUrl),
+                                    backgroundUrl = if (!cur.backgroundUrl.isNullOrBlank() && !isWeakPosterUrl(cur.backgroundUrl)) cur.backgroundUrl else (siteMovie.backgroundUrl ?: cur.backgroundUrl)
+                                )
                             } else if (seenIds.add(siteMovie.id) && seenNormYear.add(key)) {
                                 out.add(0, siteMovie)
                             }
@@ -1909,8 +1997,8 @@ object MoviesRepository {
             if (!topicUrl.contains("tamilblasters", true) && tbTopicUrl.isBlank()) {
                 tasks += launchBounded(11_500L) { search1TamilBlasters(movie.name, movie.releaseYear, season, episode, context, isSeries = isSeriesRequest) }
             }
-            // Smart source routing: Tamil Web Series -> Moviesda primary; Dubbed Series/Movies -> isaiDub primary
-            tasks += launchBounded(15_000L) {
+            // Smart source routing: run Moviesda & isaiDub in parallel and extract all multi-server links
+            tasks += launchBounded(18_000L) {
                 searchMoviesdaOrIsaiDub(
                     title = movie.name,
                     season = season,
@@ -1921,8 +2009,8 @@ object MoviesRepository {
                     year = movie.releaseYear
                 )
             }
-            // Fast KuttyMovies direct lookup runs in parallel for 1080p HD availability
-            tasks += launchBounded(10_500L) {
+            // Fast KuttyMovies direct lookup runs in parallel for 1080p HD & all multi-server mirrors
+            tasks += launchBounded(14_000L) {
                 searchKuttyMoviesForTitle(
                     title = movie.name,
                     year = movie.releaseYear,
@@ -3814,17 +3902,348 @@ object MoviesRepository {
     }
 
     private fun isNavOrChromeHref(lowHref: String, lowLabel: String): Boolean {
-        if (lowLabel in setOf("home", "contact", "contact us", "disclaimer", "dmca", "dmca policy",
-                "telegram update page", "telegram channel", "facebook fan page", "request a movie")
+        if (lowLabel in setOf(
+                "home", "contact", "contact us", "disclaimer", "dmca", "dmca policy",
+                "telegram update page", "telegram channel", "facebook fan page", "request a movie",
+                "privacy", "privacy policy", "terms", "about", "about us", "login", "register",
+                "join telegram", "click here", "read more", "view all", "more movies", "next", "previous"
+            )
         ) return true
         if ("/movies.php" in lowHref || "/home.html" in lowHref || "/contact" in lowHref ||
-            "/dmca" in lowHref || "/page/movie-request" in lowHref ||
+            "/dmca" in lowHref || "/privacy" in lowHref || "/page/movie-request" in lowHref ||
             Regex(".*/page/\\d+/?$").matches(lowHref) || "google.com/search" in lowHref ||
+            "t.me/" in lowHref || "telegram." in lowHref || "whatsapp." in lowHref ||
             Regex(".*/tamil-movies/[a-z]/?$").matches(lowHref) ||
             Regex(".*/tamil-atoz-dubbed-movies/[a-z]/?$").matches(lowHref) ||
             Regex(".*/tamil-(?:dubbed-)?movies-starting-with/[a-z]/?$", RegexOption.IGNORE_CASE).matches(lowHref)
         ) return true
         return false
+    }
+
+    private fun isAdOrJunkServerLink(lowHref: String, lowLabel: String): Boolean {
+        if (isNavOrChromeHref(lowHref, lowLabel)) return true
+        if ("trailer" in lowLabel || "sample" in lowLabel || "screenshot" in lowLabel) return true
+        val junkDomains = listOf(
+            "1xbet", "melbet", "betway", "bet365", "mostbet", "parimatch", "casino", "rummy",
+            "teenpatti", "popads", "propeller", "doubleclick", "googlesyndication", "adsterra",
+            "adclick", "facebook.com", "twitter.com", "x.com/", "instagram.com", "youtube.com",
+            "youtu.be", "play.google.com", "whatsapp.com", "wa.me", "t.me/", "telegram."
+        )
+        if (junkDomains.any { it in lowHref }) return true
+        if (lowHref.endsWith(".apk") || lowHref.endsWith(".exe") || lowHref.endsWith(".zip") ||
+            lowHref.endsWith(".png") || lowHref.endsWith(".jpg") || lowHref.endsWith(".jpeg") ||
+            lowHref.endsWith(".webp") || lowHref.endsWith(".gif")
+        ) return true
+        return false
+    }
+
+    internal fun isSiteNavigationOrDirectoryPage(lowHref: String): Boolean {
+        val path = runCatching { URI.create(lowHref).rawPath.orEmpty().lowercase(Locale.US) }.getOrDefault(lowHref)
+        if (path == "" || path == "/") return true
+        return "/category/" in path || "/tag/" in path || "/yearly" in path || "-yearly-collections" in path ||
+            "/tamil-atoz" in path || "starting-with" in path || "/tamil-latest-updates" in path ||
+            "/recent-updates" in path || "/tamilrockers-movies" in path || "/tamil-movies-collection" in path ||
+            "/moviesda-tamil-collections" in path || "/tamil-hd-movies" in path ||
+            "/tamil-genres-dubbed-movies" in path || "/tamil-dubbed-hollywood-movies" in path ||
+            "/movie/tamil-dubbed-movies-collections" in path || "/movie/hollywood-movies-in-english" in path ||
+            path in setOf(
+                "/tamil_new_movies", "/tamil_dubbed_new_movies", "/english_new_movies",
+                "/tamil-web-series-download/", "/tamil-dubbed-web-series/", "/tamil-dubbed-movies/"
+            ) ||
+            Regex("^/(?:19|20)\\d{2}-(?:tamil|english)-(?:dubbed-)?movies\\.html$").matches(path) ||
+            Regex("^/kuttymovies/(?:download_)?tamil_\\d{4}.*movies.*\\.html$").matches(path) ||
+            Regex("^/tamil-\\d{4}-(?:dubbed-)?movies/?$").matches(path) ||
+            Regex("^/tamil-(?:dubbed-)?movies/[a-z]/?$").matches(path)
+    }
+
+    private val SITE_SERVER_GATEWAY_HOSTS = listOf(
+        "moviespage", "dubpage", "dubmv", "kuttyload", "downloadkutty",
+        "fastbytes", "onestream", "downloadshr"
+    )
+
+    private val TERMINAL_VIDEO_HOSTS = listOf(
+        "drive.google.com", "drive.usercontent.google.com", "docs.google.com",
+        "pixeldrain.", "gofile.io", "buzzheavier.com", "bzzhr.co", "archive.org",
+        "mediafire.com", "dropbox.com", "workers.dev", "r2.dev", "googleusercontent.com",
+        "b-cdn.net", "bunnycdn", "ranoz.gg", "akirabox.com", "vikingfile.", "vik1ngfile.",
+        "qiwi.gg", "send.now", "datanodes.to", "1cloudfile.com",
+        "streamwish", "wishonly", "hlswish", "embedwish", "swishsrv", "flaswish", "obeywish", "awish", "dwish",
+        "filelions", "fviplions", "alions", "dlions", "mlions", "peytonepre", "ryderjet",
+        "vidhide", "dhtpre", "movearnpre", "lulustream", "luluvdo", "streamhg", "hglink",
+        "haxloppd", "cavernopen", "cybervynx", "uqload", "vidoza", "streamsb", "filesdl",
+        "usersdrive", "megaup", "streamtape", "tapewithadblock", "shavetape",
+        "dood", "ds2play", "d000d", "do0od", "vidmoly", "filemoon", "moonmov", "kerapoxy",
+        "mixdrop", "voe.sx", "send.cm", "upstream.to", "upns.pro", "upns.live",
+        "rpmvid", "p2pplay", "seekstreaming", "mp4upload", "krakenfiles",
+        "gdflix", "gdtot", "driveleech", "driveseed", "hubcloud", "filepress", "appdrive"
+    )
+
+    private data class RawDownloadPageCandidate(
+        val url: String,
+        val label: String,
+        val parentContext: String,
+        val referer: String,
+        val provider: String,
+        val sourceKey: String
+    )
+
+    internal fun isMultiServerGatewayUrl(url: String, label: String, cssClass: String): Boolean {
+        if (!ConnectivityRepository.isPublicHttpUrl(url)) return false
+        val lowHref = url.lowercase(Locale.US)
+        val lowLabel = label.lowercase(Locale.US)
+        val cls = cssClass.lowercase(Locale.US)
+        if (VIDEO_EXTRACT_RE.matcher(url).find() || isTorrentUrl(url)) return false
+        if (isAdOrJunkServerLink(lowHref, lowLabel) || isSiteNavigationOrDirectoryPage(lowHref)) return false
+        if (TERMINAL_VIDEO_HOSTS.any { it in lowHref }) return false
+
+        val isGatewayPath = "/movies/download/" in lowHref ||
+            "/download/" in lowHref ||
+            "/download-page/" in lowHref ||
+            "/download-server" in lowHref ||
+            "/server/" in lowHref ||
+            "dwnlink" in cls ||
+            SITE_SERVER_GATEWAY_HOSTS.any { it in lowHref }
+
+        if (isGatewayPath) return true
+
+        val isSameSite = "kuttymovies" in lowHref || "moviesda" in lowHref || "isaidub" in lowHref
+        return isSameSite && (
+            "download server" in lowLabel ||
+                Regex("\\bserver\\s*\\d+\\b").containsMatchIn(lowLabel) ||
+                ("single part" in lowLabel && "/movies/" !in lowHref && !lowHref.endsWith(".html"))
+            )
+    }
+
+    internal fun inferHostDisplayName(href: String, rawLabel: String): String {
+        val low = href.lowercase(Locale.US)
+        val hostLabel = when {
+            VIDEO_EXTRACT_RE.matcher(href).find() -> "Direct MP4"
+            "pixeldrain" in low -> "Pixeldrain"
+            "drive.google" in low || "googleusercontent" in low -> "GDrive"
+            "gofile" in low -> "GoFile"
+            "streamwish" in low || "wish" in low -> "StreamWish"
+            "filelions" in low || "fviplions" in low || "lions" in low -> "FileLions"
+            "vidhide" in low || "dhtpre" in low -> "VidHide"
+            "lulustream" in low || "luluvdo" in low -> "LuluStream"
+            "streamtape" in low || "shavetape" in low -> "StreamTape"
+            "dood" in low || "d000d" in low || "ds2play" in low -> "DoodStream"
+            "filemoon" in low || "moonmov" in low -> "FileMoon"
+            "mixdrop" in low -> "MixDrop"
+            "voe.sx" in low -> "Voe"
+            "fastbytes" in low -> "FastBytes"
+            "onestream" in low -> "OneStream"
+            "kuttyload" in low || "downloadkutty" in low -> "KuttyLoad"
+            "moviespage" in low -> "MoviesPage"
+            "dubpage" in low || "dubmv" in low -> "DubPage"
+            "downloadshr" in low -> "FastMirror"
+            "hubcloud" in low -> "HubCloud"
+            "gdflix" in low -> "GDFlix"
+            "workers.dev" in low || "r2.dev" in low || "b-cdn.net" in low -> "Fast CDN"
+            else -> ""
+        }
+        val cleanLabel = rawLabel.replace(Regex("\\s+"), " ").trim()
+        val serverMatch = Regex("(?i)\\b(server\\s*\\d+|fast\\s*server\\s*\\d*|mirror\\s*\\d*|watch\\s*online)\\b").find(cleanLabel)
+        val serverTag = serverMatch?.value?.replace(Regex("\\s+"), " ")?.trim()
+        return when {
+            serverTag != null && hostLabel.isNotEmpty() && !serverTag.contains(hostLabel, true) -> "$serverTag ($hostLabel)"
+            serverTag != null -> serverTag
+            hostLabel.isNotEmpty() -> hostLabel
+            cleanLabel.isNotBlank() && cleanLabel.length <= 36 -> cleanLabel
+            else -> "Mirror Server"
+        }
+    }
+
+    private fun extractOnclickOrDataUrl(el: org.jsoup.nodes.Element, baseUrl: String): String? {
+        val direct = el.absUrl("href")
+            .ifBlank { el.absUrl("src") }
+            .ifBlank { el.absUrl("data-href") }
+            .ifBlank { el.absUrl("data-url") }
+            .ifBlank { el.absUrl("data-link") }
+            .ifBlank { el.attr("data-href") }
+            .ifBlank { el.attr("data-url") }
+            .ifBlank { el.attr("data-link") }
+            .trim()
+        if (direct.isNotBlank()) return resolveMaybeRelativeUrl(baseUrl, direct)
+        val onclick = el.attr("onclick").trim()
+        if (onclick.isNotBlank()) {
+            val m = Pattern.compile("""(?:window\.open|location\.href\s*=|window\.location\s*=)\s*\(?\s*['"]([^'"]+)['"]""").matcher(onclick)
+            if (m.find()) {
+                return resolveMaybeRelativeUrl(baseUrl, m.group(1) ?: return null)
+            }
+        }
+        return null
+    }
+
+    private suspend fun expandSiteDownloadPageServers(
+        candidates: List<RawDownloadPageCandidate>,
+        season: Int,
+        episode: Int,
+        isSeries: Boolean,
+        out: MutableList<MovieStreamOption>,
+        seenUrls: MutableSet<String>,
+        visitedGateways: MutableSet<String>
+    ) {
+        if (candidates.isEmpty()) return
+        val lock = Any()
+        var globalServerCounter = 0
+
+        fun appendServerOption(
+            href: String,
+            rawLabel: String,
+            cand: RawDownloadPageCandidate,
+            referer: String,
+            isDirectVideo: Boolean
+        ) {
+            if (!ConnectivityRepository.isPublicHttpUrl(href)) return
+            val lowHref = href.lowercase(Locale.US)
+            val lowLabel = rawLabel.lowercase(Locale.US)
+            if (isTorrentUrl(href) || isAdOrJunkServerLink(lowHref, lowLabel) || isSiteNavigationOrDirectoryPage(lowHref)) return
+
+            val checkCtx = "$rawLabel ${cand.label} ${sanitizeUrlPathForTag(href)} ${cand.parentContext}"
+            val localSeason = extractTopicSeasonHint("${cand.parentContext} ${cand.url}") ?: 1
+            if (season > 0 && episode > 0 && episodeMatchScore(checkCtx, season, episode, defaultSeason = localSeason) < 0) return
+
+            val serverIdx: Int
+            synchronized(lock) {
+                if (!seenUrls.add(href)) return
+                globalServerCounter++
+                serverIdx = globalServerCounter
+            }
+
+            val q = resolveQualityWithContext("$rawLabel $href", "${cand.label} ${cand.parentContext}")
+            val qBadge = if (q == "1080p") "1080p Full HD" else q
+            val serverLabel = inferHostDisplayName(href, rawLabel).let { lbl ->
+                if ("server" in lbl.lowercase(Locale.US) || "direct mp4" in lbl.lowercase(Locale.US) || isDirectVideo) lbl
+                else "Server $serverIdx ($lbl)"
+            }
+            val parsed = parseEpisodeTag("$rawLabel ${sanitizeUrlPathForTag(href)} ${cand.parentContext}", defaultSeason = localSeason)
+            val epBadge = parsed?.let {
+                if (it.episodeEnd > it.episodeStart) "S${it.season.toString().padStart(2, '0')} E${it.episodeStart.toString().padStart(2, '0')}-${it.episodeEnd.toString().padStart(2, '0')}"
+                else "S${it.season.toString().padStart(2, '0')}E${it.episodeStart.toString().padStart(2, '0')}"
+            }
+            val sizeMatch = SIZE_RE.matcher("${cand.label} $rawLabel").let { if (it.find()) it.group(1) else null }
+
+            synchronized(lock) {
+                out.add(
+                    MovieStreamOption(
+                        id = "${cand.sourceKey}_srv${serverIdx}_${Math.abs(href.hashCode())}",
+                        title = "${cand.parentContext.take(40)} · $serverLabel · ${cand.provider}".trim(' ', '·'),
+                        displayTitle = listOfNotNull(epBadge, qBadge, serverLabel, cand.provider).joinToString(" · "),
+                        sourceAddon = cand.provider,
+                        providerName = cand.provider,
+                        qualityLabel = q,
+                        qualityRank = qualityRank(q),
+                        sizeLabel = sizeMatch,
+                        directUrl = if (isDirectVideo) href else null,
+                        pendingResolveUrl = if (!isDirectVideo) href else null,
+                        needsResolve = !isDirectVideo,
+                        referer = referer,
+                        userAgent = ConnectivityRepository.DESKTOP_BROWSER_UA,
+                        isTamilOrDual = true,
+                        season = parsed?.season ?: localSeason.takeIf { isSeries },
+                        episode = parsed?.episodeStart?.takeIf { it > 0 },
+                        episodeEnd = parsed?.episodeEnd?.takeIf { it > 0 },
+                        attachmentTag = if (isDirectVideo) "Direct MP4 · S$serverIdx" else serverLabel
+                    )
+                )
+            }
+        }
+
+        suspend fun processGatewayHop(
+            batchCandidates: List<RawDownloadPageCandidate>,
+            hop: Int
+        ) {
+            val nextHopCandidates = java.util.Collections.synchronizedList(mutableListOf<RawDownloadPageCandidate>())
+            for (chunk in batchCandidates.distinctBy { it.url }.take(14).chunked(5)) {
+                coroutineScope {
+                    chunk.map { cand ->
+                        async {
+                            val shouldVisit = synchronized(lock) { visitedGateways.add("srv:${cand.url}") }
+                            if (!shouldVisit) return@async
+                            val html = fetchHtmlSmart(cand.url, cand.referer, 4800, allowWebView = true)
+                            if (html.isNullOrBlank()) {
+                                // Preserve the unexpanded gateway page itself as a last-resort pending link
+                                appendServerOption(cand.url, cand.label.ifBlank { "Server 1" }, cand, cand.referer, isDirectVideo = false)
+                                return@async
+                            }
+
+                            val doc = runCatching { Jsoup.parse(html, cand.url) }.getOrNull()
+                            val unescaped = html.replace("\\/", "/")
+                            val vm = VIDEO_EXTRACT_RE.matcher(unescaped)
+                            var foundOnPage = 0
+                            while (vm.find() && foundOnPage < 8) {
+                                val media = vm.group(1)?.let { resolveMaybeRelativeUrl(cand.url, it) } ?: continue
+                                if (".mp4" in media.lowercase(Locale.US) || ".mkv" in media.lowercase(Locale.US) ||
+                                    ".m3u8" in media.lowercase(Locale.US) || ".webm" in media.lowercase(Locale.US)
+                                ) {
+                                    appendServerOption(media, "Direct MP4 Server", cand, cand.url, isDirectVideo = true)
+                                    foundOnPage++
+                                }
+                            }
+
+                            if (doc != null) {
+                                val serverEls = doc.select("a[href], button[onclick], button[data-href], [data-url], [data-link], video source[src], video[src], iframe[src]")
+                                for (el in serverEls) {
+                                    val href = extractOnclickOrDataUrl(el, cand.url)?.trim() ?: continue
+                                    if (!ConnectivityRepository.isPublicHttpUrl(href) || href == cand.url) continue
+                                    val lowHref = href.lowercase(Locale.US)
+                                    val txt = el.text().ifBlank { el.attr("title") }.replace(Regex("\\s+"), " ").trim()
+                                    val lowTxt = txt.lowercase(Locale.US)
+                                    val cls = el.className().lowercase(Locale.US)
+                                    if (isAdOrJunkServerLink(lowHref, lowTxt) || isSiteNavigationOrDirectoryPage(lowHref)) continue
+
+                                    val isMedia = VIDEO_EXTRACT_RE.matcher(href).find()
+                                    if (isMedia) {
+                                        appendServerOption(href, txt.ifBlank { "Direct MP4" }, cand, cand.url, isDirectVideo = true)
+                                        foundOnPage++
+                                        continue
+                                    }
+
+                                    val isIframeOrSource = el.tagName().equals("iframe", true) || el.tagName().equals("source", true)
+                                    val isNestedGateway = hop < 2 && isMultiServerGatewayUrl(href, txt, cls) &&
+                                        synchronized(lock) { "srv:$href" !in visitedGateways }
+                                    if (isNestedGateway) {
+                                        nextHopCandidates.add(
+                                            cand.copy(
+                                                url = href,
+                                                label = txt.ifBlank { cand.label },
+                                                referer = cand.url
+                                            )
+                                        )
+                                        continue
+                                    }
+
+                                    val looksLikeServerLink = isIframeOrSource ||
+                                        TERMINAL_VIDEO_HOSTS.any { it in lowHref } ||
+                                        SITE_SERVER_GATEWAY_HOSTS.any { it in lowHref } ||
+                                        "dwnlink" in cls || "download" in cls || "server" in cls ||
+                                        "server" in lowTxt || "mirror" in lowTxt || "watch" in lowTxt ||
+                                        "download" in lowTxt || "fast" in lowTxt || "link" in lowTxt ||
+                                        "direct" in lowTxt || "1080p" in lowTxt || "720p" in lowTxt ||
+                                        "/download/" in lowHref || "/get/" in lowHref || "/file/" in lowHref ||
+                                        "/embed" in lowHref || "/stream" in lowHref || "token=" in lowHref
+
+                                    if (looksLikeServerLink) {
+                                        appendServerOption(href, txt.ifBlank { cand.label }, cand, cand.url, isDirectVideo = false)
+                                        foundOnPage++
+                                    }
+                                }
+                            }
+
+                            if (foundOnPage == 0 && (hop >= 2 || nextHopCandidates.none { it.referer == cand.url })) {
+                                // Preserve gateway URL so StreamExtractor/WebView can resolve countdown/POST wrappers at playback
+                                appendServerOption(cand.url, cand.label.ifBlank { "Server 1" }, cand, cand.referer, isDirectVideo = false)
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+            if (hop < 2 && nextHopCandidates.isNotEmpty()) {
+                processGatewayHop(nextHopCandidates.toList(), hop + 1)
+            }
+        }
+
+        processGatewayHop(candidates, hop = 1)
     }
 
     private suspend fun searchKuttyMoviesForTitle(
@@ -3880,7 +4299,8 @@ object MoviesRepository {
             if (isDubbed) deepIndexPaths.add("/${cleanYr}-english-movies.html")
             altYears.drop(1).forEach { deepIndexPaths.add(it) }
         } else {
-            primaryIndexPaths.add("/kuttymovies/tamil_2026_movies.html")
+            val curYr = currentCalendarYear().toString()
+            primaryIndexPaths.add("/kuttymovies/tamil_${curYr}_movies.html")
             primaryIndexPaths.add("/kuttymovies/tamil_2025_movies.html")
         }
 
@@ -3894,9 +4314,11 @@ object MoviesRepository {
         deepIndexPaths.add("/")
 
         val seenUrls = HashSet<String>()
+        val seenGatewayUrls = HashSet<String>()
         val visitedPages = HashSet<String>()
         val discoveredPages = LinkedHashMap<String, String>()
         val discoveredPaginations = LinkedHashSet<String>()
+        val gatewayCandidates = mutableListOf<RawDownloadPageCandidate>()
 
         fun scoreKuttyTitle(text: String, href: String): Int {
             val urlHint = sanitizeUrlPathForTag(href)
@@ -3912,24 +4334,45 @@ object MoviesRepository {
             )
         }
 
-        fun addKuttyOption(
+        fun addKuttyDirectOrCollectGateway(
             href: String,
             label: String,
             parentLabel: String,
-            referer: String
+            referer: String,
+            cssClass: String
         ) {
-            if (!ConnectivityRepository.isPublicHttpUrl(href) || !seenUrls.add(href)) return
+            if (!ConnectivityRepository.isPublicHttpUrl(href)) return
             val lowLabel = label.lowercase(Locale.US)
-            if ("trailer" in lowLabel || "sample" in lowLabel || isNavOrChromeHref(href.lowercase(Locale.US), lowLabel)) return
+            val lowHref = href.lowercase(Locale.US)
+            if (isAdOrJunkServerLink(lowHref, lowLabel)) return
             if (season > 0 && episode > 0 && episodeMatchScore("$label $parentLabel", season, episode) < 0) return
+
+            if (isMultiServerGatewayUrl(href, label, cssClass)) {
+                if (seenGatewayUrls.add(href)) {
+                    gatewayCandidates.add(
+                        RawDownloadPageCandidate(
+                            url = href,
+                            label = label,
+                            parentContext = parentLabel,
+                            referer = referer,
+                            provider = "KuttyMovies",
+                            sourceKey = "kutty"
+                        )
+                    )
+                }
+                return
+            }
+
+            if (!seenUrls.add(href)) return
             val q = resolveQualityWithContext("$label $href", parentLabel)
             val isDirect = VIDEO_EXTRACT_RE.matcher(href).find()
             val qBadge = if (q == "1080p") "1080p Full HD" else q
+            val srvName = inferHostDisplayName(href, label)
             out.add(
                 MovieStreamOption(
                     id = "kutty_${Math.abs(href.hashCode())}",
                     title = (label.ifBlank { clean }) + " · KuttyMovies",
-                    displayTitle = "$qBadge · KuttyMovies Direct",
+                    displayTitle = "$qBadge · $srvName · KuttyMovies",
                     sourceAddon = "KuttyMovies",
                     providerName = "KuttyMovies",
                     qualityLabel = q,
@@ -3938,7 +4381,7 @@ object MoviesRepository {
                     pendingResolveUrl = if (!isDirect) href else null,
                     needsResolve = !isDirect,
                     referer = referer,
-                    attachmentTag = if (isDirect) "Direct Link" else "KuttyMovies"
+                    attachmentTag = if (isDirect) "Direct Link" else srvName
                 )
             )
         }
@@ -3947,7 +4390,7 @@ object MoviesRepository {
             val lowHref = href.lowercase(Locale.US)
             val lowLabel = label.lowercase(Locale.US)
             val cls = a.className().lowercase(Locale.US)
-            if (isNavOrChromeHref(lowHref, lowLabel)) return false
+            if (isAdOrJunkServerLink(lowHref, lowLabel) || isSiteNavigationOrDirectoryPage(lowHref)) return false
             val isPlainMovieListing = "kuttymovies" in lowHref &&
                 "/download/" !in lowHref && "/movies/download/" !in lowHref &&
                 !lowHref.endsWith(".mp4") && !lowHref.endsWith(".mkv") &&
@@ -3957,23 +4400,17 @@ object MoviesRepository {
                 "/download-page/" in lowHref ||
                 "dwnlink" in cls ||
                 VIDEO_EXTRACT_RE.matcher(href).find() ||
-                KNOWN_DIRECT_HOSTS.any { it in lowHref } ||
-                KNOWN_WRAPPER_HOSTS.any { it in lowHref } ||
+                TERMINAL_VIDEO_HOSTS.any { it in lowHref } ||
+                SITE_SERVER_GATEWAY_HOSTS.any { it in lowHref } ||
                 (!isPlainMovieListing && "download" in lowLabel && ("1080p" in lowLabel || "720p" in lowLabel || "mp4" in lowLabel || "server" in lowLabel || "single part" in lowLabel))
         }
 
         fun isKuttyFolderLink(href: String, label: String, pageTitleMatchOk: Boolean): Boolean {
             val lowHref = href.lowercase(Locale.US)
             val lowLabel = label.lowercase(Locale.US)
-            if ("trailer" in lowLabel || "sample" in lowLabel || isNavOrChromeHref(lowHref, lowLabel)) return false
-            if ("/category/" in lowHref || "/tag/" in lowHref || "?s=" in lowHref || "/search" in lowHref ||
-                "/login" in lowHref || "/register" in lowHref || "yearly-collections" in lowHref
-            ) return false
-            val isNumericKuttyFolder = Regex(".*/kuttymovies/\\d+\\.html$").matches(lowHref)
-            val isYearTarget = Regex("^/(?:19|20)\\d{2}-tamil-(?:dubbed-)?movies\\.html$").matches(
-                runCatching { URI.create(lowHref).rawPath.orEmpty() }.getOrDefault("")
-            )
-            if (isYearTarget && cleanYr.isNotEmpty() && cleanYr !in lowHref) return false
+            if (isAdOrJunkServerLink(lowHref, lowLabel) || isSiteNavigationOrDirectoryPage(lowHref)) return false
+            if ("?s=" in lowHref || "/search" in lowHref || "/login" in lowHref || "/register" in lowHref) return false
+            val isNumericKuttyFolder = Regex(".*/kuttymovies/\\d+(?:\\.html)?$").matches(lowHref)
             val hasQualityFolderSignal = isNumericKuttyFolder ||
                 "1080p" in lowLabel || "1080p" in lowHref ||
                 "full hd" in lowLabel || "fhd" in lowLabel || "720p" in lowLabel || "720p" in lowHref ||
@@ -3997,20 +4434,20 @@ object MoviesRepository {
                     val subLabel = subA.text().replace(Regex("\\s+"), " ").trim()
                     if (!ConnectivityRepository.isPublicHttpUrl(subHref)) continue
                     if (isKuttyDownloadLink(subA, subHref, subLabel)) {
-                        addKuttyOption(subHref, subLabel, subContext, subUrl)
+                        addKuttyDirectOrCollectGateway(subHref, subLabel, subContext, subUrl, subA.className())
                     } else if (subHref != subUrl && subHref !in visitedPages && seenLocal.add(subHref) &&
                         isKuttyFolderLink(subHref, subLabel, pageTitleMatchOk = true)
                     ) {
                         val dPriority = kuttyFolderPriority(subLabel, subHref)
-                        if (dPriority >= 1 || Regex(".*/kuttymovies/\\d+\\.html$").matches(subHref.lowercase(Locale.US))) {
+                        if (dPriority >= 1 || Regex(".*/kuttymovies/\\d+(?:\\.html)?$").matches(subHref.lowercase(Locale.US))) {
                             deepFolders.add(Triple(dPriority, subLabel.ifBlank { subParentLabel }, subHref))
                         }
                     }
                 }
 
-                // 2nd & 3rd hop for KuttyMovies Movie -> Rip (/kuttymovies/{id}.html) -> 1080p Quality -> /movies/download/{id}
-                if ((out.isEmpty() || out.none { it.qualityRank >= 300 }) && deepFolders.isNotEmpty()) {
-                    for ((_, deepParentLabel, deepUrl) in deepFolders.sortedByDescending { it.first }.take(3)) {
+                // 2nd & 3rd hop across all quality folders (1080p, 720p, Original, Single Part)
+                if (deepFolders.isNotEmpty() && gatewayCandidates.size < 10) {
+                    for ((_, deepParentLabel, deepUrl) in deepFolders.sortedByDescending { it.first }.take(5)) {
                         if (!visitedPages.add(deepUrl)) continue
                         val deepHtml = fetchHtmlSmart(deepUrl, subUrl, 4200, allowWebView = true) ?: continue
                         val deepDoc = runCatching { Jsoup.parse(deepHtml, deepUrl) }.getOrNull() ?: continue
@@ -4021,15 +4458,15 @@ object MoviesRepository {
                             val dLabel = da.text().replace(Regex("\\s+"), " ").trim()
                             if (!ConnectivityRepository.isPublicHttpUrl(dHref)) continue
                             if (isKuttyDownloadLink(da, dHref, dLabel)) {
-                                addKuttyOption(dHref, dLabel, deepContext, deepUrl)
+                                addKuttyDirectOrCollectGateway(dHref, dLabel, deepContext, deepUrl, da.className())
                             } else if (dHref != deepUrl && dHref !in visitedPages && seenLocal.add(dHref) &&
-                                Regex(".*/kuttymovies/\\d+\\.html$").matches(dHref.lowercase(Locale.US))
+                                Regex(".*/kuttymovies/\\d+(?:\\.html)?$").matches(dHref.lowercase(Locale.US))
                             ) {
                                 leafFolders.add(Triple(kuttyFolderPriority(dLabel, dHref), dLabel.ifBlank { deepParentLabel }, dHref))
                             }
                         }
-                        if ((out.isEmpty() || out.none { it.qualityRank >= 300 }) && leafFolders.isNotEmpty()) {
-                            for ((_, leafLabel, leafUrl) in leafFolders.sortedByDescending { it.first }.take(2)) {
+                        if (leafFolders.isNotEmpty() && gatewayCandidates.size < 12) {
+                            for ((_, leafLabel, leafUrl) in leafFolders.sortedByDescending { it.first }.take(4)) {
                                 if (!visitedPages.add(leafUrl)) continue
                                 val leafHtml = fetchHtmlSmart(leafUrl, deepUrl, 4000, allowWebView = true) ?: continue
                                 val leafDoc = runCatching { Jsoup.parse(leafHtml, leafUrl) }.getOrNull() ?: continue
@@ -4038,7 +4475,7 @@ object MoviesRepository {
                                     val lHref = la.absUrl("href").trim()
                                     val lLabel = la.text().replace(Regex("\\s+"), " ").trim()
                                     if (ConnectivityRepository.isPublicHttpUrl(lHref) && isKuttyDownloadLink(la, lHref, lLabel)) {
-                                        addKuttyOption(lHref, lLabel, leafContext, leafUrl)
+                                        addKuttyDirectOrCollectGateway(lHref, lLabel, leafContext, leafUrl, la.className())
                                     }
                                 }
                             }
@@ -4046,7 +4483,7 @@ object MoviesRepository {
                     }
                 }
 
-                if (out.count { it.qualityRank >= 300 } >= 3) break
+                if (gatewayCandidates.size >= 10 && out.size >= 8) break
             }
         }
 
@@ -4087,12 +4524,12 @@ object MoviesRepository {
                     }
                     continue
                 }
-                if (isNavOrChromeHref(lowHref, lowLabel)) continue
+                if (isAdOrJunkServerLink(lowHref, lowLabel)) continue
 
                 if (pageTitleMatches && isKuttyDownloadLink(a, href, label)) {
-                    addKuttyOption(href, label, "$label $pageContextTitle", pageUrl)
+                    addKuttyDirectOrCollectGateway(href, label, "$label $pageContextTitle", pageUrl, a.className())
                 } else if (!pageTitleMatches && isKuttyDownloadLink(a, href, label) && scoreKuttyTitle(label, href) >= 4) {
-                    addKuttyOption(href, label, "$label $pageContextTitle", pageUrl)
+                    addKuttyDirectOrCollectGateway(href, label, "$label $pageContextTitle", pageUrl, a.className())
                 } else if (href != pageUrl && href !in visitedPages && seenSubUrls.add(href)) {
                     val titleScore = scoreKuttyTitle(label, href)
                     if (isKuttyFolderLink(href, label, pageTitleMatches) || titleScore >= 4) {
@@ -4103,9 +4540,8 @@ object MoviesRepository {
                 }
             }
 
-            val needsFullHdScan = out.none { it.qualityRank >= 300 }
-            if ((out.isEmpty() || needsFullHdScan) && subPagesScored.isNotEmpty()) {
-                exploreKuttySubPages(subPagesScored.sortedByDescending { it.first }.take(4), pageUrl)
+            if (subPagesScored.isNotEmpty() && gatewayCandidates.size < 10) {
+                exploreKuttySubPages(subPagesScored.sortedByDescending { it.first }.take(6), pageUrl)
             }
         }
 
@@ -4113,7 +4549,7 @@ object MoviesRepository {
         val cachedPages = getDiscoveredTopicPages("kuttymovies", normTarget, year)
         if (cachedPages.isNotEmpty()) {
             val cachedFetched = coroutineScope {
-                cachedPages.take(3).map { (_, u) ->
+                cachedPages.take(4).map { (_, u) ->
                     val targetUrl = rewriteUrlToActiveMirror("kuttymovies", u)
                     async { targetUrl to fetchHtmlSmart(targetUrl, activeMirrors["kuttymovies"].orEmpty(), 4200, allowWebView = true) }
                 }.awaitAll()
@@ -4121,17 +4557,11 @@ object MoviesRepository {
             for ((u, h) in cachedFetched) {
                 if (!h.isNullOrBlank()) processKuttyHtmlPage(u, h, isSlugGuess = true)
             }
-            if (out.any { it.qualityRank >= 300 } || out.size >= 4) {
-                return out.sortedWith(
-                    compareByDescending<MovieStreamOption> { it.qualityRank }
-                        .thenByDescending { !it.directUrl.isNullOrBlank() }
-                ).take(12)
-            }
         }
 
         suspend fun runBatchPaths(paths: List<String>, batchSize: Int = 5) {
             for (batch in paths.chunked(batchSize)) {
-                if (out.any { it.qualityRank >= 300 } || out.size >= 4) break
+                if (gatewayCandidates.size >= 8 || out.size >= 8) break
                 val fetched = coroutineScope {
                     batch.map { path ->
                         async {
@@ -4141,7 +4571,7 @@ object MoviesRepository {
                     }.awaitAll()
                 }
                 for ((path, res) in fetched) {
-                    if (out.any { it.qualityRank >= 300 } || out.size >= 4) break
+                    if (gatewayCandidates.size >= 8 || out.size >= 8) break
                     val (origin, html) = res ?: continue
                     val pageUrl = "$origin$path"
                     val isSlug = slugTokens.any { it.length >= 2 && (path.contains("_$it") || path.contains("/$it") || path.contains("-$it")) }
@@ -4150,11 +4580,11 @@ object MoviesRepository {
             }
         }
 
-        // Phase 1: Parallel direct slug guesses + primary New/Year index routes
-        runBatchPaths((slugPaths + primaryIndexPaths).toList(), batchSize = 5)
+        if (gatewayCandidates.isEmpty() && out.isEmpty()) {
+            runBatchPaths((slugPaths + primaryIndexPaths).toList(), batchSize = 5)
+        }
 
-        // Phase 2: Cross-category A-Z Letter Index + Yearly Index + Discovered Pagination pages (pages 2..4)
-        if (out.isEmpty() || (allowDeepFallback && out.none { it.qualityRank >= 300 })) {
+        if ((gatewayCandidates.isEmpty() && out.isEmpty()) || (allowDeepFallback && gatewayCandidates.size < 2)) {
             val extraPaginatedPaths = discoveredPaginations
                 .mapNotNull { u ->
                     runCatching {
@@ -4169,8 +4599,7 @@ object MoviesRepository {
             runBatchPaths(phase2, batchSize = 5)
         }
 
-        // Phase 3: DuckDuckGo site-restricted discovery fallback when URL guesses & paginated indexes missed
-        if (out.isEmpty() && allowDeepFallback) {
+        if (gatewayCandidates.isEmpty() && out.isEmpty() && allowDeepFallback) {
             val ddgHits = searchSiteViaDuckDuckGo(
                 sourceKey = "kuttymovies",
                 targetTitle = clean,
@@ -4179,18 +4608,31 @@ object MoviesRepository {
             )
             if (ddgHits.isNotEmpty()) {
                 val ddgFetched = coroutineScope {
-                    ddgHits.take(3).map { (label, u) ->
+                    ddgHits.take(4).map { (label, u) ->
                         async { Triple(label, u, fetchHtmlSmart(u, activeMirrors["kuttymovies"].orEmpty(), 4200, allowWebView = true)) }
                     }.awaitAll()
                 }
                 for ((label, u, h) in ddgFetched) {
-                    if (out.any { it.qualityRank >= 300 } || out.size >= 4) break
+                    if (gatewayCandidates.size >= 8) break
                     if (!h.isNullOrBlank()) {
                         discoveredPages[u] = label
                         processKuttyHtmlPage(u, h, isSlugGuess = true)
                     }
                 }
             }
+        }
+
+        // Expand ALL KuttyMovies /download/ & /movies/download/ & kuttyload server pages in parallel to get Server 1, Server 2, Server 3, etc.
+        if (gatewayCandidates.isNotEmpty()) {
+            expandSiteDownloadPageServers(
+                candidates = gatewayCandidates,
+                season = season,
+                episode = episode,
+                isSeries = isSeries,
+                out = out,
+                seenUrls = seenUrls,
+                visitedGateways = visitedPages
+            )
         }
 
         if (discoveredPages.isNotEmpty() && out.isNotEmpty()) {
@@ -4207,7 +4649,7 @@ object MoviesRepository {
                 compareByDescending<MovieStreamOption> { it.qualityRank }
                     .thenByDescending { !it.directUrl.isNullOrBlank() }
             )
-            .take(12)
+            .take(if (isSeries && season == 0) 140 else 48)
     }
 
     private suspend fun scrapeSiteSourceByRoutes(
@@ -4228,9 +4670,10 @@ object MoviesRepository {
         val candidatePages = mutableListOf<Pair<String, String>>()
         val seenHrefs = HashSet<String>()
         val visitedTraversal = HashSet<String>()
+        val gatewayCandidates = mutableListOf<RawDownloadPageCandidate>()
+        val seenGatewayUrls = HashSet<String>()
         var activeBase = activeMirrors[sourceKey].orEmpty()
 
-        // Fast-path: reuse cached discovered movie/series page URLs if we already matched this title recently
         val cachedPages = getDiscoveredTopicPages(sourceKey, normTarget, year)
         if (cachedPages.isNotEmpty()) {
             candidatePages.addAll(cachedPages.map { (t, u) -> t to rewriteUrlToActiveMirror(sourceKey, u) })
@@ -4239,8 +4682,8 @@ object MoviesRepository {
         val slugPaths = LinkedHashSet<String>()
         val indexPaths = LinkedHashSet<String>()
         val paginationPaths = LinkedHashSet<String>()
+        val curYrStr = currentCalendarYear().toString()
 
-        // Index letters from both raw clean title ("The ...") and stripped-article variant ("...")
         val alphaChars = LinkedHashSet<Char>().apply {
             variants.forEach { v -> v.firstOrNull { it.isLetter() }?.let { add(it) } }
         }
@@ -4285,7 +4728,7 @@ object MoviesRepository {
                         paginationPaths.add("${yp}?get-page=3")
                     }
                     indexPaths.add(SiteRouteMap.MOVIESDA_LATEST_UPDATES)
-                    indexPaths.add(SiteRouteMap.moviesdaYearPath("2026"))
+                    indexPaths.add(SiteRouteMap.moviesdaYearPath(curYrStr))
                     indexPaths.add(SiteRouteMap.MOVIESDA_COLLECTIONS)
                     indexPaths.add(SiteRouteMap.MOVIESDA_DUBBED)
                 }
@@ -4334,7 +4777,7 @@ object MoviesRepository {
                         paginationPaths.add("${yp}?get-page=2")
                         paginationPaths.add("${yp}?get-page=3")
                     }
-                    indexPaths.add(SiteRouteMap.isaidubYearPath("2026"))
+                    indexPaths.add(SiteRouteMap.isaidubYearPath(curYrStr))
                     indexPaths.add(SiteRouteMap.ISAIDUB_COLLECTIONS)
                     indexPaths.add(SiteRouteMap.ISAIDUB_ENGLISH)
                 }
@@ -4384,7 +4827,6 @@ object MoviesRepository {
                 }
             }
 
-            // Collect discovered pagination links (?get-page=2..5) dynamically from this listing page
             for (pgA in doc.select("a[href*='get-page='], .pagination a[href], a.next[href]")) {
                 val pHref = pgA.absUrl("href").trim()
                 val pUri = runCatching { URI.create(ConnectivityRepository.sanitizeUrl(pHref)) }.getOrNull() ?: continue
@@ -4398,7 +4840,7 @@ object MoviesRepository {
                 if (text.isEmpty() || !ConnectivityRepository.isPublicHttpUrl(href)) continue
                 val lowHref = href.lowercase(Locale.US)
                 val lowTxt = text.lowercase(Locale.US)
-                if (isNavOrChromeHref(lowHref, lowTxt)) continue
+                if (isAdOrJunkServerLink(lowHref, lowTxt) || isSiteNavigationOrDirectoryPage(lowHref)) continue
                 val matchScore = scoreAnchorCandidate(text, href)
                 if (matchScore >= 4 && seenHrefs.add(href)) {
                     candidatePages.add(text to href)
@@ -4423,17 +4865,14 @@ object MoviesRepository {
             }
         }
 
-        // Phase 1: Parallel direct-slug & site-search probes
         if (candidatePages.isEmpty() && slugPaths.isNotEmpty()) {
             probeBatch(slugPaths.take(6), allowDirectSlugCheck = true, timeout = 3800)
         }
 
-        // Phase 2: Parallel section index probes (Latest / Year / A-Z / Web-Series / Search)
         if (candidatePages.isEmpty()) {
             probeBatch(indexPaths.toList(), allowDirectSlugCheck = false, timeout = 4400)
         }
 
-        // Phase 3: Pagination (?get-page=2..4 on A-Z / Year / Web-Series) + DuckDuckGo site-index discovery in parallel!
         if (candidatePages.isEmpty()) {
             val ddgDomains = if (sourceKey == "moviesda") listOf("moviesda38.com", "moviesda") else listOf("isaidubmovies.com", "isaidub")
             coroutineScope {
@@ -4459,20 +4898,20 @@ object MoviesRepository {
                 if (isSeries && ("web-series" in pHref.lowercase(Locale.US) || "season" in pHref.lowercase(Locale.US))) score += 8
                 score
             }
-            .take(4)
+            .take(5)
 
         fun isLeafDownloadUrl(lowHref: String, lowTxt: String, cls: String): Boolean =
             VIDEO_EXTRACT_RE.matcher(lowHref).find() ||
                 "/download/" in lowHref ||
                 "/download-page/" in lowHref ||
                 "dwnlink" in cls ||
-                KNOWN_DIRECT_HOSTS.any { it in lowHref } ||
-                KNOWN_WRAPPER_HOSTS.any { it in lowHref } ||
+                TERMINAL_VIDEO_HOSTS.any { it in lowHref } ||
+                SITE_SERVER_GATEWAY_HOSTS.any { it in lowHref } ||
                 ("download server" in lowTxt)
 
         fun isTraversableFolder(a: org.jsoup.nodes.Element, lowHref: String, lowTxt: String): Boolean {
-            if (isNavOrChromeHref(lowHref, lowTxt) || "trailer" in lowTxt || "sample" in lowTxt) return false
-            if ("?get-page=" in lowHref || "/tamil-20" in lowHref || "/tamil-atoz" in lowHref || "/yearly" in lowHref) return false
+            if (isAdOrJunkServerLink(lowHref, lowTxt) || isSiteNavigationOrDirectoryPage(lowHref)) return false
+            if ("?get-page=" in lowHref) return false
             val inFolderDiv = a.parent()?.hasClass("f") == true || a.closest("div.f, div.line, li, td") != null
             return inFolderDiv || "season" in lowTxt || "season-" in lowHref ||
                 "episode" in lowTxt || "epi" in lowTxt || "part" in lowTxt ||
@@ -4482,8 +4921,24 @@ object MoviesRepository {
                 "/movie/" in lowHref || "web-series" in lowHref || "download" in lowHref
         }
 
-        fun recordLeafOption(href: String, txt: String, contextTitle: String, referer: String) {
-            if (!seenHrefs.add("res:$href")) return
+        fun collectOrRecordOption(href: String, txt: String, contextTitle: String, referer: String, cssClass: String) {
+            if (isMultiServerGatewayUrl(href, txt, cssClass)) {
+                if (seenGatewayUrls.add(href)) {
+                    gatewayCandidates.add(
+                        RawDownloadPageCandidate(
+                            url = href,
+                            label = txt,
+                            parentContext = contextTitle,
+                            referer = referer,
+                            provider = provider,
+                            sourceKey = sourceKey
+                        )
+                    )
+                }
+                return
+            }
+
+            if (!seenHrefs.add("res:$href") || !seenHrefs.add(href)) return
             val q = resolveQualityWithContext("$txt $href", contextTitle)
             val isDirect = VIDEO_EXTRACT_RE.matcher(href).find()
             val ctxSeasonHint = extractTopicSeasonHint("$contextTitle $href") ?: 1
@@ -4492,11 +4947,12 @@ object MoviesRepository {
                 "S${it.season.toString().padStart(2, '0')}E${it.episodeStart.toString().padStart(2, '0')}"
             }
             val qBadge = if (q == "1080p") "1080p Full HD" else q
+            val srvName = inferHostDisplayName(href, txt)
             out.add(
                 MovieStreamOption(
                     id = "${sourceKey}_${Math.abs(href.hashCode())}",
                     title = "$txt · $provider",
-                    displayTitle = listOfNotNull(epBadge, qBadge, provider).joinToString(" · "),
+                    displayTitle = listOfNotNull(epBadge, qBadge, srvName, provider).joinToString(" · "),
                     sourceAddon = provider,
                     providerName = provider,
                     qualityLabel = q,
@@ -4505,15 +4961,16 @@ object MoviesRepository {
                     pendingResolveUrl = if (!isDirect) href else null,
                     needsResolve = !isDirect,
                     referer = referer,
+                    isTamilOrDual = true,
                     season = parsed?.season ?: ctxSeasonHint.takeIf { isSeries },
                     episode = parsed?.episodeStart?.takeIf { it > 0 },
                     episodeEnd = parsed?.episodeEnd?.takeIf { it > 0 },
-                    attachmentTag = if (isDirect) "Direct Link" else provider
+                    attachmentTag = if (isDirect) "Direct Link" else srvName
                 )
             )
         }
 
-        // Traverse up to 4 hops: Series -> Season -> Episode / Quality (1080p first) -> /download/... -> dubpage/moviespage
+        // Traverse up to 4 hops: Series/Movie -> Season/Quality (1080p, 720p, Original) -> /download/...
         suspend fun traverseNode(url: String, referer: String, contextTitle: String, depth: Int) {
             val maxDepth = if (isSeries) 4 else 3
             if (depth > maxDepth || !visitedTraversal.add(url)) return
@@ -4528,7 +4985,7 @@ object MoviesRepository {
                 if (eTxt.length < 2 || !ConnectivityRepository.isPublicHttpUrl(eHref)) continue
                 val lowTxt = eTxt.lowercase(Locale.US)
                 val lowHref = eHref.lowercase(Locale.US)
-                if (isNavOrChromeHref(lowHref, lowTxt) || "trailer" in lowTxt || "sample" in lowTxt) continue
+                if (isAdOrJunkServerLink(lowHref, lowTxt) || isSiteNavigationOrDirectoryPage(lowHref)) continue
 
                 if (season > 0 && episode > 0) {
                     val epScore = episodeMatchScore("$eTxt ${sanitizeUrlPathForTag(eHref)}", season, episode, defaultSeason = localSeasonHint)
@@ -4540,7 +4997,7 @@ object MoviesRepository {
 
                 val cls = el.className().lowercase(Locale.US)
                 if (isLeafDownloadUrl(lowHref, lowTxt, cls)) {
-                    recordLeafOption(eHref, eTxt, "$contextTitle $eTxt", url)
+                    collectOrRecordOption(eHref, eTxt, "$contextTitle $eTxt", url, cls)
                 } else if (depth < maxDepth && eHref != url && eHref !in visitedTraversal && isTraversableFolder(el, lowHref, lowTxt)) {
                     var prio = kuttyFolderPriority(eTxt, eHref)
                     if (season > 0 && "season-${season.toString().padStart(2, '0')}" in lowHref) prio += 12
@@ -4549,8 +5006,8 @@ object MoviesRepository {
                 }
             }
 
-            val maxSeriesItems = if (isSeries && season == 0) 120 else 24
-            if (nextFolders.isNotEmpty() && (out.isEmpty() || out.none { it.qualityRank >= 300 } || (isSeries && season == 0 && out.size < maxSeriesItems))) {
+            val maxGatewaysNeeded = if (isSeries && season == 0) 60 else 10
+            if (nextFolders.isNotEmpty() && gatewayCandidates.size < maxGatewaysNeeded) {
                 val orderedFolders = if (isSeries && season == 0) {
                     nextFolders.sortedWith(
                         compareBy<Triple<Int, String, String>> { (_, fTitle, fUrl) ->
@@ -4564,17 +5021,31 @@ object MoviesRepository {
                 } else {
                     nextFolders.sortedByDescending { it.first }
                 }
-                val limit = if (isSeries && season == 0 && depth <= 3) 30 else 5
+                val limit = if (isSeries && season == 0 && depth <= 3) 30 else 6
                 for ((_, fTitle, fUrl) in orderedFolders.take(limit)) {
                     traverseNode(fUrl, url, "$contextTitle $fTitle", depth + 1)
-                    if (isSeries && season > 0 && episode > 0 && out.any { it.qualityRank >= 300 }) break
+                    if (gatewayCandidates.size >= maxGatewaysNeeded) break
                 }
             }
         }
 
         for ((pageTitle, pageHref) in prioritizedPages) {
             traverseNode(pageHref, "$base/", pageTitle, depth = 1)
-            if (!isSeries && out.count { it.qualityRank >= 300 } >= 2) break
+            if (!isSeries && gatewayCandidates.size >= 10) break
+        }
+
+        // Expand ALL collected /download/, /download-page/, moviespage, dubpage, dubmv links in parallel to retrieve Server 1, Server 2, Server 3, etc.
+        if (gatewayCandidates.isNotEmpty()) {
+            val expandSeen = HashSet<String>(seenHrefs)
+            expandSiteDownloadPageServers(
+                candidates = gatewayCandidates,
+                season = season,
+                episode = episode,
+                isSeries = isSeries,
+                out = out,
+                seenUrls = expandSeen,
+                visitedGateways = visitedTraversal
+            )
         }
 
         if (out.isEmpty()) {
@@ -4594,6 +5065,7 @@ object MoviesRepository {
                         pendingResolveUrl = href,
                         needsResolve = true,
                         referer = "$base/",
+                        isTamilOrDual = true,
                         season = parsedFallback?.season,
                         episode = parsedFallback?.episodeStart?.takeIf { it > 0 },
                         episodeEnd = parsedFallback?.episodeEnd?.takeIf { it > 0 }
@@ -4605,7 +5077,7 @@ object MoviesRepository {
         return out.sortedWith(
             compareByDescending<MovieStreamOption> { it.qualityRank }
                 .thenByDescending { !it.directUrl.isNullOrBlank() }
-        ).take(if (isSeries && season == 0) 120 else 16)
+        ).take(if (isSeries && season == 0) 150 else 48)
     }
 
     private suspend fun searchMoviesdaOrIsaiDub(
@@ -4622,42 +5094,43 @@ object MoviesRepository {
         val normTarget = normalizeTitle(clean)
         if (normTarget.isEmpty()) return@coroutineScope emptyList()
 
-        // Smart routing:
-        // - Tamil Web Series / Tamil Movies -> Moviesda primary
-        // - Dubbed Web Series / Dubbed Movies -> isaiDub primary
+        // Search BOTH Moviesda and isaiDub in parallel so every available quality & server mirror from both sites is returned
         val primaryKey = if (isDubbed) "isaidub" else "moviesda"
         val secondaryKey = if (isDubbed) "moviesda" else "isaidub"
 
-        val primaryOut = scrapeSiteSourceByRoutes(
-            sourceKey = primaryKey,
-            variants = variants,
-            clean = clean,
-            normTarget = normTarget,
-            year = year,
-            season = season,
-            episode = episode,
-            context = context,
-            isSeries = isSeries,
-            isDubbed = isDubbed
-        )
-        if (primaryOut.isNotEmpty() && primaryOut.any { it.qualityRank >= 150 || !it.directUrl.isNullOrBlank() }) {
-            return@coroutineScope primaryOut
+        val primaryTask = async {
+            runCatching {
+                scrapeSiteSourceByRoutes(
+                    sourceKey = primaryKey,
+                    variants = variants,
+                    clean = clean,
+                    normTarget = normTarget,
+                    year = year,
+                    season = season,
+                    episode = episode,
+                    context = context,
+                    isSeries = isSeries,
+                    isDubbed = isDubbed
+                )
+            }.getOrDefault(emptyList())
         }
-
-        // Secondary mirror cross-check if primary missed or only had a low-confidence link
-        val secondaryOut = scrapeSiteSourceByRoutes(
-            sourceKey = secondaryKey,
-            variants = variants,
-            clean = clean,
-            normTarget = normTarget,
-            year = year,
-            season = season,
-            episode = episode,
-            context = context,
-            isSeries = isSeries,
-            isDubbed = isDubbed
-        )
-        (primaryOut + secondaryOut)
+        val secondaryTask = async {
+            runCatching {
+                scrapeSiteSourceByRoutes(
+                    sourceKey = secondaryKey,
+                    variants = variants,
+                    clean = clean,
+                    normTarget = normTarget,
+                    year = year,
+                    season = season,
+                    episode = episode,
+                    context = context,
+                    isSeries = isSeries,
+                    isDubbed = isDubbed
+                )
+            }.getOrDefault(emptyList())
+        }
+        (primaryTask.await() + secondaryTask.await())
     }
 
     private suspend fun scrapeDirectWebsiteTopic(
@@ -4678,6 +5151,11 @@ object MoviesRepository {
             "netmirror" in low || "netfree" in low || "net20." in low || "net22." in low || "net50." in low || "net51." in low -> "netmirror"
             else -> ""
         }
+        val shortKey = when (sourceKey) {
+            "kuttymovies" -> "kutty"
+            "" -> "topic"
+            else -> sourceKey
+        }
         val provider = MIRROR_LABELS[sourceKey]?.first ?: "Direct Mirror"
         val effectiveUrl = if (sourceKey.isNotEmpty()) rewriteUrlToActiveMirror(sourceKey, rawUrl) else rawUrl
         val html = fetchHtmlSmart(effectiveUrl, extractOrigin(effectiveUrl)?.let { "$it/" }, 6500, allowWebView = true)
@@ -4687,13 +5165,15 @@ object MoviesRepository {
         val out = mutableListOf<MovieStreamOption>()
         val seen = HashSet<String>()
         val subPages = mutableListOf<Pair<String, String>>()
+        val gatewayCandidates = mutableListOf<RawDownloadPageCandidate>()
+        val seenGatewayUrls = HashSet<String>()
         val topicHeading = doc.selectFirst("h1, h2, .entry-title, title")?.text()?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
         val topicSeasonHint = extractTopicSeasonHint("$title $topicHeading $effectiveUrl")
         val defaultSeason = topicSeasonHint ?: 1
 
         val unescapedHtml = html.replace("\\/", "/")
         val vm = VIDEO_EXTRACT_RE.matcher(unescapedHtml)
-        while (vm.find() && out.size < 6) {
+        while (vm.find() && out.size < 8) {
             val media = vm.group(1)?.let { resolveMaybeRelativeUrl(effectiveUrl, it) } ?: continue
             if (!seen.add(media)) continue
             val q = extractQuality("$media $title")
@@ -4702,7 +5182,7 @@ object MoviesRepository {
                 MovieStreamOption(
                     id = "topic_${Math.abs(media.hashCode())}",
                     title = "$title · $provider",
-                    displayTitle = "$q · $provider Direct",
+                    displayTitle = "$q · Direct MP4 · $provider",
                     sourceAddon = provider,
                     providerName = provider,
                     qualityLabel = q,
@@ -4710,6 +5190,7 @@ object MoviesRepository {
                     directUrl = media,
                     referer = effectiveUrl,
                     userAgent = ConnectivityRepository.DESKTOP_BROWSER_UA,
+                    isTamilOrDual = true,
                     season = parsed?.season ?: topicSeasonHint,
                     episode = parsed?.episodeStart?.takeIf { it > 0 },
                     episodeEnd = parsed?.episodeEnd?.takeIf { it > 0 }
@@ -4720,22 +5201,38 @@ object MoviesRepository {
         for (a in doc.select("div.f a[href], a.dwnLink[href], a[href], iframe[src]")) {
             val href = (a.absUrl("href").ifBlank { a.absUrl("src") }).trim()
             val txt = a.text().replace(Regex("\\s+"), " ").trim()
-            if (!ConnectivityRepository.isPublicHttpUrl(href) || !seen.add(href)) continue
+            if (!ConnectivityRepository.isPublicHttpUrl(href)) continue
             val lowHref = href.lowercase(Locale.US)
             val lowTxt = txt.lowercase(Locale.US)
-            if ("home" == lowTxt || "disclaimer" in lowTxt || "trailer" in lowTxt || "sample" in lowTxt) continue
+            if (isAdOrJunkServerLink(lowHref, lowTxt) || isSiteNavigationOrDirectoryPage(lowHref)) continue
             val checkText = "$txt ${sanitizeUrlPathForTag(href)}".trim()
             if (season > 0 && episode > 0 && checkText.isNotBlank() &&
                 episodeMatchScore(checkText, season, episode, defaultSeason = defaultSeason) < 0
             ) continue
 
+            val cls = a.className().lowercase(Locale.US)
+            if (isMultiServerGatewayUrl(href, txt, cls)) {
+                if (seenGatewayUrls.add(href)) {
+                    gatewayCandidates.add(
+                        RawDownloadPageCandidate(
+                            url = href,
+                            label = txt,
+                            parentContext = "$topicHeading $title",
+                            referer = effectiveUrl,
+                            provider = provider,
+                            sourceKey = shortKey
+                        )
+                    )
+                }
+                continue
+            }
+
+            if (!seen.add(href)) continue
             val isMediaOrHost = VIDEO_EXTRACT_RE.matcher(href).find() ||
-                "/download/" in lowHref || "/movies/download/" in lowHref ||
-                "dwnlink" in a.className().lowercase(Locale.US) ||
-                KNOWN_DIRECT_HOSTS.any { it in lowHref } || KNOWN_WRAPPER_HOSTS.any { it in lowHref } ||
+                TERMINAL_VIDEO_HOSTS.any { it in lowHref } ||
                 "1080p" in lowTxt || "720p" in lowTxt || "480p" in lowTxt || "mp4" in lowTxt || "single part" in lowTxt
 
-            if (isMediaOrHost) {
+            if (isMediaOrHost && "/movies/" !in lowHref && !lowHref.endsWith(".html")) {
                 val q = extractQuality("$txt $title $lowHref")
                 val isDirect = VIDEO_EXTRACT_RE.matcher(href).find()
                 val parsed = parseEpisodeTag("$txt ${sanitizeUrlPathForTag(href)} $topicHeading", defaultSeason = defaultSeason)
@@ -4743,11 +5240,12 @@ object MoviesRepository {
                     if (it.episodeEnd > it.episodeStart) "S${it.season.toString().padStart(2, '0')} E${it.episodeStart.toString().padStart(2, '0')}-${it.episodeEnd.toString().padStart(2, '0')}"
                     else "S${it.season.toString().padStart(2, '0')}E${it.episodeStart.toString().padStart(2, '0')}"
                 }
+                val srvName = inferHostDisplayName(href, txt)
                 out.add(
                     MovieStreamOption(
                         id = "topic_${Math.abs(href.hashCode())}",
                         title = txt.ifBlank { "$title · $provider" },
-                        displayTitle = listOfNotNull(epLabel, q, provider).joinToString(" · "),
+                        displayTitle = listOfNotNull(epLabel, q, srvName, provider).joinToString(" · "),
                         sourceAddon = provider,
                         providerName = provider,
                         qualityLabel = q,
@@ -4756,15 +5254,18 @@ object MoviesRepository {
                         pendingResolveUrl = if (!isDirect) href else null,
                         needsResolve = !isDirect,
                         referer = effectiveUrl,
+                        isTamilOrDual = true,
                         season = parsed?.season ?: topicSeasonHint,
                         episode = parsed?.episodeStart?.takeIf { it > 0 },
-                        episodeEnd = parsed?.episodeEnd?.takeIf { it > 0 }
+                        episodeEnd = parsed?.episodeEnd?.takeIf { it > 0 },
+                        attachmentTag = if (isDirect) "Direct Link" else srvName
                     )
                 )
             } else if (
                 (a.parent()?.hasClass("f") == true || "server" in lowTxt || "download" in lowTxt ||
                     "episode" in lowTxt || "epi" in lowTxt || "season" in lowTxt ||
-                    "1080p" in lowTxt || "full hd" in lowTxt || "fhd" in lowTxt || "original" in lowTxt) &&
+                    "1080p" in lowTxt || "full hd" in lowTxt || "fhd" in lowTxt || "original" in lowTxt ||
+                    isMediaOrHost) &&
                 subPages.none { it.second == href }
             ) {
                 subPages.add(txt to href)
@@ -4772,7 +5273,7 @@ object MoviesRepository {
         }
 
         val wantFullSeriesSubPages = episode == 0
-        if ((out.isEmpty() || out.none { it.qualityRank >= 300 } || wantFullSeriesSubPages) && subPages.isNotEmpty()) {
+        if (subPages.isNotEmpty()) {
             val prioritizedSubPages = if (wantFullSeriesSubPages) {
                 subPages.sortedWith(
                     compareBy<Pair<String, String>> { (subTxt, subUrl) ->
@@ -4786,24 +5287,45 @@ object MoviesRepository {
             } else {
                 subPages
                     .sortedByDescending { (subTxt, subUrl) -> kuttyFolderPriority(subTxt, subUrl) }
-                    .take(6)
+                    .take(8)
             }
             for ((subTxt, subUrl) in prioritizedSubPages) {
                 val subHtml = fetchHtmlSmart(subUrl, effectiveUrl, 5000, allowWebView = true) ?: continue
                 val subDoc = runCatching { Jsoup.parse(subHtml, subUrl) }.getOrNull() ?: continue
                 val subSeasonDefault = extractTopicSeasonHint("$subTxt $subUrl") ?: defaultSeason
-                for (sa in subDoc.select("div.f a[href], a.dwnLink[href], a[href], video source[src]")) {
+                for (sa in subDoc.select("div.f a[href], a.dwnLink[href], a[href], video source[src], iframe[src]")) {
                     val sHref = (sa.absUrl("href").ifBlank { sa.absUrl("src") }).trim()
                     val sTxt = sa.text().replace(Regex("\\s+"), " ").trim()
-                    if (!ConnectivityRepository.isPublicHttpUrl(sHref) || !seen.add(sHref)) continue
+                    if (!ConnectivityRepository.isPublicHttpUrl(sHref)) continue
                     val lowS = "$sTxt $sHref".lowercase(Locale.US)
-                    if ("trailer" in lowS || "sample" in lowS) continue
+                    if (isAdOrJunkServerLink(sHref.lowercase(Locale.US), sTxt.lowercase(Locale.US)) ||
+                        isSiteNavigationOrDirectoryPage(sHref.lowercase(Locale.US))
+                    ) continue
                     val sCheck = "$sTxt $subTxt ${sanitizeUrlPathForTag(sHref)}".trim()
                     if (season > 0 && episode > 0 && episodeMatchScore(sCheck, season, episode, defaultSeason = subSeasonDefault) < 0) continue
 
-                    if (VIDEO_EXTRACT_RE.matcher(sHref).find() || "/download/" in lowS || "download" in lowS ||
-                        KNOWN_DIRECT_HOSTS.any { it in lowS } || KNOWN_WRAPPER_HOSTS.any { it in lowS } ||
-                        "720p" in lowS || "1080p" in lowS || "mp4" in lowS
+                    val cls = sa.className().lowercase(Locale.US)
+                    if (isMultiServerGatewayUrl(sHref, sTxt, cls)) {
+                        if (seenGatewayUrls.add(sHref)) {
+                            gatewayCandidates.add(
+                                RawDownloadPageCandidate(
+                                    url = sHref,
+                                    label = sTxt,
+                                    parentContext = "$subTxt $topicHeading $title",
+                                    referer = subUrl,
+                                    provider = provider,
+                                    sourceKey = shortKey
+                                )
+                            )
+                        }
+                        continue
+                    }
+
+                    if (!seen.add(sHref)) continue
+                    if (VIDEO_EXTRACT_RE.matcher(sHref).find() ||
+                        TERMINAL_VIDEO_HOSTS.any { it in lowS } ||
+                        SITE_SERVER_GATEWAY_HOSTS.any { it in lowS } ||
+                        ("720p" in lowS || "1080p" in lowS || "mp4" in lowS || "server" in lowS)
                     ) {
                         val q = resolveQualityWithContext("$sTxt $sHref", "$subTxt $title")
                         val isDirect = VIDEO_EXTRACT_RE.matcher(sHref).find()
@@ -4812,11 +5334,12 @@ object MoviesRepository {
                             if (it.episodeEnd > it.episodeStart) "S${it.season.toString().padStart(2, '0')} E${it.episodeStart.toString().padStart(2, '0')}-${it.episodeEnd.toString().padStart(2, '0')}"
                             else "S${it.season.toString().padStart(2, '0')}E${it.episodeStart.toString().padStart(2, '0')}"
                         }
+                        val srvName = inferHostDisplayName(sHref, sTxt)
                         out.add(
                             MovieStreamOption(
                                 id = "topic_${Math.abs(sHref.hashCode())}",
                                 title = sTxt.ifBlank { subTxt.ifBlank { "$title · $provider" } },
-                                displayTitle = listOfNotNull(epLabel, q, provider).joinToString(" · "),
+                                displayTitle = listOfNotNull(epLabel, q, srvName, provider).joinToString(" · "),
                                 sourceAddon = provider,
                                 providerName = provider,
                                 qualityLabel = q,
@@ -4825,14 +5348,28 @@ object MoviesRepository {
                                 pendingResolveUrl = if (!isDirect) sHref else null,
                                 needsResolve = !isDirect,
                                 referer = subUrl,
+                                isTamilOrDual = true,
                                 season = parsed?.season ?: subSeasonDefault.takeIf { topicSeasonHint != null },
                                 episode = parsed?.episodeStart?.takeIf { it > 0 },
-                                episodeEnd = parsed?.episodeEnd?.takeIf { it > 0 }
+                                episodeEnd = parsed?.episodeEnd?.takeIf { it > 0 },
+                                attachmentTag = if (isDirect) "Direct Link" else srvName
                             )
                         )
                     }
                 }
             }
+        }
+
+        if (gatewayCandidates.isNotEmpty()) {
+            expandSiteDownloadPageServers(
+                candidates = gatewayCandidates,
+                season = season,
+                episode = episode,
+                isSeries = topicSeasonHint != null || season > 0,
+                out = out,
+                seenUrls = seen,
+                visitedGateways = HashSet()
+            )
         }
         return out.sortedByDescending { it.qualityRank }
     }
@@ -4859,6 +5396,7 @@ object MoviesRepository {
         val cleanQ = if (qTrim.isNotEmpty()) cleanSearchTitle(qTrim) else ""
         val encQ = if (cleanQ.isNotEmpty()) encodeUrl(cleanQ) else ""
         val firstAlpha = cleanQ.firstOrNull { it.isLetter() }
+        val curYrStr = currentCalendarYear().toString()
 
         data class SiteTarget(
             val source: String,
@@ -4883,10 +5421,10 @@ object MoviesRepository {
                 SiteTarget("tamilmv", listOf(SiteRouteMap.TAMILMV_HOLLYWOOD_MULTI), listOf("forums/topic/", "index.php?/topic/"), forceDubbed = true),
                 SiteTarget("tamilblasters", listOf("/category/tamil-movies/", "/"), emptyList()),
                 SiteTarget("moviesda", listOf(SiteRouteMap.MOVIESDA_TAMIL_WEB_SERIES), emptyList(), forceSeries = true, forceDubbed = false),
-                SiteTarget("moviesda", listOf(SiteRouteMap.MOVIESDA_LATEST_UPDATES, SiteRouteMap.moviesdaYearPath("2026")), emptyList()),
+                SiteTarget("moviesda", listOf(SiteRouteMap.MOVIESDA_LATEST_UPDATES, SiteRouteMap.moviesdaYearPath(curYrStr)), emptyList()),
                 SiteTarget("isaidub", listOf(SiteRouteMap.ISAIDUB_DUBBED_SERIES), emptyList(), forceSeries = true, forceDubbed = true),
-                SiteTarget("isaidub", listOf(SiteRouteMap.ISAIDUB_RECENT_UPDATES, SiteRouteMap.isaidubYearPath("2026")), emptyList(), forceDubbed = true),
-                SiteTarget("kuttymovies", listOf(SiteRouteMap.KUTTY_NEW_TAMIL, "/kuttymovies/tamil_2026_movies.html"), emptyList()),
+                SiteTarget("isaidub", listOf(SiteRouteMap.ISAIDUB_RECENT_UPDATES, SiteRouteMap.isaidubYearPath(curYrStr)), emptyList(), forceDubbed = true),
+                SiteTarget("kuttymovies", listOf(SiteRouteMap.KUTTY_NEW_TAMIL, "/kuttymovies/tamil_${curYrStr}_movies.html"), emptyList()),
                 SiteTarget("kuttymovies", listOf(SiteRouteMap.KUTTY_NEW_DUBBED), emptyList(), forceDubbed = true)
             )
         }
@@ -4912,11 +5450,19 @@ object MoviesRepository {
                     val lowRawTitle = rawTitle.lowercase(Locale.US)
                     if ("/category/" in lowHref || "/tag/" in lowHref || "/page/" in lowHref ||
                         "?s=" in lowHref || "?get-page=" in lowHref || "/search" in lowHref ||
-                        "/login" in lowHref || "/register" in lowHref ||
+                        "/login" in lowHref || "/register" in lowHref || "/forums/forum/" in lowHref ||
+                        "#comment" in lowHref || "/feed" in lowHref || "/author/" in lowHref ||
+                        "/download/" in lowHref || "/movies/download/" in lowHref ||
                         lowHref.trimEnd('/') == origin.trimEnd('/') ||
-                        isNavOrChromeHref(lowHref, lowRawTitle)
+                        isAdOrJunkServerLink(lowHref, lowRawTitle) ||
+                        isSiteNavigationOrDirectoryPage(lowHref)
                     ) continue
+
+                    // Site-specific hub/category filtering so index links never show up as fake movies
+                    if (target.source == "kuttymovies" && "/kuttymovies/" !in lowHref && "/movies/" !in lowHref) continue
+                    if (target.source == "tamilblasters" && ("/tag/" in lowHref || "/category/" in lowHref || "/page/" in lowHref)) continue
                     if (target.topicMustContain.isNotEmpty() && target.topicMustContain.none { it in lowHref }) continue
+                    if (Regex("^(?:all|more|view|latest|new|top|tamil|dubbed|english|hindi|telugu|malayalam)\\s+(?:movies?|series|updates?|collections?)$").matches(lowRawTitle)) continue
                     if (!seenTopics.add(href)) continue
 
                     if (cleanQ.isNotEmpty() && scoreSearchTitleMatch(rawTitle, cleanQ, null) < 4) continue
@@ -4928,8 +5474,15 @@ object MoviesRepository {
                     val isSeries = target.forceSeries || SERIES_MARKER_RE.matcher(rawTitle).find() || "web-series" in lowHref
                     val isDubbed = target.forceDubbed || target.source == "isaidub" || "dubbed" in lowRaw || "hindi" in lowRaw ||
                         "telugu" in lowRaw || "english" in lowRaw || "dual audio" in lowRaw
-                    val imgEl = a.parent()?.selectFirst("img") ?: a.closest("article, div")?.selectFirst("img")
-                    val imgUrl = sanitizeImgUrl(imgEl?.absUrl("src")?.ifBlank { imgEl.absUrl("data-src") })
+                    val imgEl = a.parent()?.selectFirst("img")
+                        ?: a.closest("article, div.f, div.post, div")?.selectFirst("img")
+                    val rawImg = imgEl?.let { el ->
+                        el.absUrl("data-lazy-src")
+                            .ifBlank { el.absUrl("data-original") }
+                            .ifBlank { el.absUrl("data-src") }
+                            .ifBlank { el.absUrl("src") }
+                    }
+                    val imgUrl = sanitizeImgUrl(rawImg)
 
                     found.add(
                         MovieCatalogItem(
@@ -4958,7 +5511,32 @@ object MoviesRepository {
             }
         }.awaitAll().flatten()
 
-        perSite.distinctBy { "${normalizeTitle(it.name)}::${it.releaseYear}" }
+        // Merge cross-site hits instead of dropping poster/topicUrl metadata from alternate sites
+        val merged = LinkedHashMap<String, MovieCatalogItem>()
+        for (item in perSite) {
+            val key = "${normalizeTitle(item.name)}::${item.releaseYear}"
+            val prev = merged[key]
+            if (prev == null) {
+                merged[key] = item
+            } else {
+                val bestPoster = prev.posterUrl?.takeIf { !isWeakPosterUrl(it) }
+                    ?: item.posterUrl?.takeIf { !isWeakPosterUrl(it) }
+                    ?: prev.posterUrl
+                    ?: item.posterUrl
+                val bestBg = prev.backgroundUrl?.takeIf { !isWeakPosterUrl(it) }
+                    ?: item.backgroundUrl?.takeIf { !isWeakPosterUrl(it) }
+                    ?: prev.backgroundUrl
+                    ?: item.backgroundUrl
+                    ?: bestPoster
+                merged[key] = prev.copy(
+                    posterUrl = bestPoster,
+                    backgroundUrl = bestBg,
+                    topicUrl = prev.topicUrl ?: item.topicUrl,
+                    imdbId = prev.imdbId ?: item.imdbId
+                )
+            }
+        }
+        merged.values.toList()
     }
 
     private suspend fun scrapeCustomConfigSources(
@@ -5162,7 +5740,7 @@ object MoviesRepository {
                 val rec = JSONObject().apply {
                     put("i", id)
                     put("n", row.optString("l", ""))
-                    put("y", row.optInt("y", 2024).takeIf { it > 1950 } ?: 2024)
+                    put("y", row.optInt("y", currentCalendarYear()).takeIf { it > 1950 } ?: currentCalendarYear())
                     put("c", if ("series" in row.optString("qid", "")) "ts" else "tm")
                     row.optJSONObject("i")?.optString("imageUrl", "")?.let { if (it.isNotEmpty()) put("p", it) }
                 }
@@ -5170,6 +5748,124 @@ object MoviesRepository {
             }
         }
         return out
+    }
+
+    private suspend fun enrichMissingArtwork(maxItems: Int = 14): Int {
+        val targets = synchronized(dbLock) {
+            recordsById.values
+                .filter { rec ->
+                    val y = rec.optInt("y", 2000)
+                    val isRecentOrDaily = rec.optBoolean("daily", false) || y >= 2025
+                    if (!isRecentOrDaily) return@filter false
+                    val p = rec.optString("p", "")
+                    val b = rec.optString("b", "")
+                    isWeakPosterUrl(p) || isStaleMirrorUrl(p) || isWeakPosterUrl(b) || isStaleMirrorUrl(b)
+                }
+                .sortedWith(
+                    compareByDescending<JSONObject> { it.optInt("y", 2000) }
+                        .thenByDescending { it.optLong("addedAt", 0L) }
+                )
+                .take(maxItems)
+                .map { JSONObject(it.toString()) }
+        }
+        if (targets.isEmpty()) return 0
+
+        var enrichedCount = 0
+        coroutineScope {
+            for (chunk in targets.chunked(4)) {
+                val updates = chunk.map { rec ->
+                    async {
+                        withTimeoutOrNull(5500L) {
+                            val id = rec.optString("i", "")
+                            val name = rec.optString("n", "").trim()
+                            val yr = rec.optInt("y", currentCalendarYear())
+                            val cat = rec.optString("c", "tm")
+                            val isSeries = cat == "ts" || cat == "ds"
+                            var newPoster = sanitizeImgUrl(rec.optString("p", "")).takeUnless { isWeakPosterUrl(it) }.orEmpty()
+                            var newBg = sanitizeImgUrl(rec.optString("b", "")).takeUnless { isWeakPosterUrl(it) }.orEmpty()
+                            var newDesc = rec.optString("d", "")
+                            var newRating = rec.optString("r", "")
+                            var newGenres: JSONArray? = null
+
+                            if (id.startsWith("tt")) {
+                                runCatching {
+                                    val cType = if (isSeries) "series" else "movie"
+                                    val cRaw = ConnectivityRepository.getText("https://v3-cinemeta.strem.io/meta/$cType/$id.json", timeoutMs = 4000)
+                                    val meta = JSONObject(cRaw).optJSONObject("meta")
+                                    if (meta != null) {
+                                        val cp = sanitizeImgUrl(meta.optString("poster", ""))
+                                        val cb = sanitizeImgUrl(meta.optString("background", ""))
+                                        if (newPoster.isEmpty() && cp.isNotEmpty() && !isWeakPosterUrl(cp)) newPoster = cp
+                                        if (newBg.isEmpty() && cb.isNotEmpty() && !isWeakPosterUrl(cb)) newBg = cb
+                                        if (newDesc.isBlank()) newDesc = meta.optString("description", "")
+                                        if (newRating.isBlank()) newRating = meta.optString("imdbRating", "")
+                                        newGenres = meta.optJSONArray("genres")
+                                    }
+                                }
+                            }
+
+                            val topicUrl = rec.optString("topicUrl", "").trim().let {
+                                if (it.isNotEmpty()) rewriteAnySourceUrlToActiveMirror(it) else ""
+                            }
+                            if (newPoster.isEmpty() && topicUrl.isNotEmpty()) {
+                                val tHtml = fetchHtmlSmart(topicUrl, extractOrigin(topicUrl)?.let { "$it/" }, 3800, allowWebView = false)
+                                if (!tHtml.isNullOrBlank()) {
+                                    val tDoc = runCatching { Jsoup.parse(tHtml, topicUrl) }.getOrNull()
+                                    val ogImg = tDoc?.selectFirst("meta[property=og:image], meta[name=twitter:image]")?.absUrl("content").orEmpty()
+                                    val bodyImg = tDoc?.selectFirst(".ipsPost img[src], .entry-content img[src], article img[src], .poster img[src]")?.let { img ->
+                                        img.absUrl("data-lazy-src").ifBlank { img.absUrl("data-src") }.ifBlank { img.absUrl("src") }
+                                    }.orEmpty()
+                                    val siteImg = sanitizeImgUrl(ogImg.ifBlank { bodyImg })
+                                    if (siteImg.isNotEmpty() && "logo" !in siteImg.lowercase(Locale.US) && "favicon" !in siteImg.lowercase(Locale.US)) {
+                                        newPoster = siteImg
+                                    }
+                                }
+                            }
+
+                            if (newPoster.isEmpty() && name.length >= 2) {
+                                val hits = queryImdbSuggestions(cleanSearchTitle(name))
+                                val best = hits.firstOrNull { im ->
+                                    !im.posterUrl.isNullOrBlank() && scoreSearchTitleMatch(im.name, name, yr.toString()) >= 5
+                                }
+                                if (best != null) {
+                                    newPoster = sanitizeImgUrl(best.posterUrl)
+                                    if (newBg.isEmpty()) newBg = sanitizeImgUrl(best.backgroundUrl)
+                                }
+                            }
+
+                            if (newPoster.isNotEmpty() || newBg.isNotEmpty()) {
+                                Triple(id, newPoster, Triple(newBg, newDesc, newRating to newGenres))
+                            } else null
+                        }
+                    }
+                }.awaitAll().filterNotNull()
+
+                if (updates.isNotEmpty()) {
+                    synchronized(dbLock) {
+                        for ((id, newPoster, rest) in updates) {
+                            val target = recordsById[id] ?: continue
+                            val (newBg, newDesc, ratGenres) = rest
+                            var changed = false
+                            if (newPoster.isNotEmpty() && shouldUpgradeImageUrl(target.optString("p", ""), newPoster)) {
+                                target.put("p", newPoster)
+                                changed = true
+                            }
+                            if (newBg.isNotEmpty() && shouldUpgradeImageUrl(target.optString("b", ""), newBg)) {
+                                target.put("b", newBg)
+                                changed = true
+                            }
+                            if (target.optString("d", "").isBlank() && newDesc.isNotBlank()) target.put("d", newDesc)
+                            if (target.optString("r", "").isBlank() && ratGenres.first.isNotBlank()) target.put("r", ratGenres.first)
+                            if ((target.optJSONArray("g")?.length() ?: 0) == 0 && (ratGenres.second?.length() ?: 0) > 0) {
+                                target.put("g", ratGenres.second)
+                            }
+                            if (changed) enrichedCount++
+                        }
+                    }
+                }
+            }
+        }
+        return enrichedCount
     }
 
     private fun persistDynamicRecords(context: Context) {
@@ -5266,6 +5962,41 @@ object MoviesRepository {
         return 0
     }
 
+    private fun detectMirrorSourceKey(url: String): String? {
+        val host = runCatching { URI.create(ConnectivityRepository.sanitizeUrl(url)).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+        return when {
+            "tamilmv" in host -> "tamilmv"
+            "tamilblasters" in host -> "tamilblasters"
+            "netmirror" in host || "netfree" in host || "net20." in host || "net22." in host || "net50." in host || "net51." in host -> "netmirror"
+            "moviesda" in host -> "moviesda"
+            "isaidub" in host -> "isaidub"
+            "kuttymovies" in host -> "kuttymovies"
+            else -> null
+        }
+    }
+
+    private fun rewriteAnySourceUrlToActiveMirror(rawUrl: String): String {
+        val src = detectMirrorSourceKey(rawUrl) ?: return rawUrl
+        return rewriteUrlToActiveMirror(src, rawUrl)
+    }
+
+    private fun isStaleMirrorUrl(rawUrl: String): Boolean {
+        val src = detectMirrorSourceKey(rawUrl) ?: return false
+        val active = activeMirrors[src] ?: return false
+        val rawHost = runCatching { URI.create(ConnectivityRepository.sanitizeUrl(rawUrl)).host?.lowercase(Locale.US) }.getOrNull() ?: return false
+        val activeHost = runCatching { URI.create(active).host?.lowercase(Locale.US) }.getOrNull() ?: return false
+        return rawHost != activeHost
+    }
+
+    private fun isWeakPosterUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return true
+        val low = rawUrl.lowercase(Locale.US)
+        return "mediafusion.elfhosted.com" in low ||
+            "images.metahub.space" in low ||
+            "live.metahub.space" in low ||
+            BROKEN_IMG_RE.matcher(rawUrl).find()
+    }
+
     private fun rewriteUrlToActiveMirror(source: String, rawUrl: String): String {
         val active = activeMirrors[source] ?: return rawUrl
         return runCatching {
@@ -5293,17 +6024,18 @@ object MoviesRepository {
         if (u.scheme != null && u.host != null) "${u.scheme}://${u.host}" else null
     }.getOrNull()
 
-    private fun sanitizeImgUrl(raw: String?): String {
+    internal fun sanitizeImgUrl(raw: String?): String {
         val t = raw?.trim().orEmpty()
         if (!t.startsWith("http") || BROKEN_IMG_RE.matcher(t).find()) return ""
-        return t.replaceFirst(Regex("(?i)^https?://live\\.metahub\\.space/"), "https://images.metahub.space/")
+        val metaFixed = t.replaceFirst(Regex("(?i)^https?://live\\.metahub\\.space/"), "https://images.metahub.space/")
+        return rewriteAnySourceUrlToActiveMirror(metaFixed)
     }
 
     private fun normalizeTitle(s: String): String =
         s.lowercase(Locale.US).replace("&", " and ").replace(Regex("[^a-z0-9]"), "")
 
     private fun parseYear(s: String): Int =
-        YEAR_RE.matcher(s).let { if (it.find()) it.group(1)?.toIntOrNull() ?: 2025 else 2025 }
+        YEAR_RE.matcher(s).let { if (it.find()) it.group(1)?.toIntOrNull() ?: currentCalendarYear() else currentCalendarYear() }
 
     private fun extractQuality(s: String): String {
         val m = QUALITY_RE.matcher(s)

@@ -192,6 +192,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lastTorrentLaunch: TorrentLaunchRequest? = null
     private var saveStateJob: Job? = null
     private var storageScanJob: Job? = null
+    private var dbQueryJob: Job? = null
+    private var movieSearchJob: Job? = null
+    private var autoDailySyncTriggered = false
     private val failedPlayerCandidateIds = LinkedHashSet<String>()
     private val promptPrefs by lazy { appContext.getSharedPreferences("mx_ui_prompts_v1", Context.MODE_PRIVATE) }
 
@@ -1195,14 +1198,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(moviesLoading = true) }
             val result = MoviesRepository.getHome(appContext, forceRefresh)
             _uiState.update { it.copy(moviesHome = result, moviesLoading = false) }
+            if (!forceRefresh && !autoDailySyncTriggered && MoviesRepository.isDailySyncStale()) {
+                autoDailySyncTriggered = true
+                _uiState.update { it.copy(moviesSyncing = true) }
+                runCatching {
+                    MoviesRepository.syncDaily(appContext)
+                    val updated = MoviesRepository.getHome(appContext, forceRefresh = false)
+                    _uiState.update { it.copy(moviesHome = updated, moviesSyncing = false) }
+                }.onFailure {
+                    _uiState.update { it.copy(moviesSyncing = false) }
+                }
+            }
         }
     }
 
     fun syncMoviesDaily() {
+        if (_uiState.value.moviesSyncing) return
         viewModelScope.launch {
             _uiState.update { it.copy(moviesSyncing = true) }
-            val added = MoviesRepository.syncDaily(appContext)
-            val refreshed = MoviesRepository.getHome(appContext, forceRefresh = true)
+            val added = runCatching { MoviesRepository.syncDaily(appContext) }.getOrDefault(0)
+            val refreshed = MoviesRepository.getHome(appContext, forceRefresh = false)
             _uiState.update { it.copy(moviesHome = refreshed, moviesSyncing = false) }
             showToast(if (added > 0) "Synced $added new Tamil releases" else "Movie database is up to date")
         }
@@ -1217,7 +1232,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         query: String = "",
         page: Int = 1
     ) {
-        viewModelScope.launch {
+        dbQueryJob?.cancel()
+        dbQueryJob = viewModelScope.launch {
             _uiState.update { it.copy(dbQueryLoading = true) }
             val res = MoviesRepository.queryDatabase(
                 context = appContext,
@@ -1236,13 +1252,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun searchMovies(query: String) {
         _uiState.update { it.copy(movieSearchQuery = query) }
+        movieSearchJob?.cancel()
         val clean = query.trim()
         if (clean.length < 2) {
             _uiState.update { it.copy(movieSearchResults = emptyList(), movieSearching = false) }
             return
         }
-        viewModelScope.launch {
+        movieSearchJob = viewModelScope.launch {
             _uiState.update { it.copy(movieSearching = true) }
+            delay(180)
             val res = MoviesRepository.search(appContext, clean)
             if (_uiState.value.movieSearchQuery.trim() == clean) {
                 _uiState.update { it.copy(movieSearchResults = res, movieSearching = false) }
@@ -2286,7 +2304,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (cand.id != stream.id && cand.id !in failedPlayerCandidateIds && !isTorrentStream(cand)) {
                         add(cand)
                     }
-                    if (size >= 6) break
+                    if (size >= 12) break
                 }
             }
 
@@ -2420,7 +2438,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val movie = req.movieMeta ?: return
         val cur = req.candidateStreams.getOrNull(req.activeCandidateIndex)
         if (cur != null) failedPlayerCandidateIds.add(cur.id)
-        if (failedPlayerCandidateIds.size >= 4) return
+        if (failedPlayerCandidateIds.size >= 10) return
         val next = req.candidateStreams.firstOrNull { cand ->
             cand.id !in failedPlayerCandidateIds && !isTorrentStream(cand)
         } ?: return

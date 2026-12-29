@@ -102,6 +102,87 @@ import com.mxstudio.player.ui.theme.MxTextPrimary
 import com.mxstudio.player.ui.theme.MxTextSecondary
 
 @Composable
+fun MovieArtworkImage(
+    primaryUrl: String?,
+    fallbackUrl: String? = null,
+    imdbId: String? = null,
+    title: String,
+    contentDescription: String? = title,
+    contentScale: ContentScale = ContentScale.Crop,
+    isBackdrop: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val candidates = remember(primaryUrl, fallbackUrl, imdbId, isBackdrop) {
+        buildList {
+            fun addIfValid(raw: String?) {
+                val clean = raw?.trim().orEmpty()
+                if (clean.startsWith("http") && clean !in this) {
+                    add(clean)
+                }
+            }
+            addIfValid(primaryUrl)
+            addIfValid(fallbackUrl)
+            val cleanImdb = imdbId?.trim().orEmpty()
+            if (cleanImdb.startsWith("tt")) {
+                if (isBackdrop) {
+                    addIfValid("https://images.metahub.space/background/medium/$cleanImdb/img")
+                }
+                addIfValid("https://images.metahub.space/poster/medium/$cleanImdb/img")
+                addIfValid("https://images.metahub.space/poster/small/$cleanImdb/img")
+            }
+        }
+    }
+
+    var attemptIndex by remember(candidates) { mutableStateOf(0) }
+    val activeUrl = candidates.getOrNull(attemptIndex)
+
+    Box(
+        modifier = modifier.background(
+            Brush.linearGradient(
+                listOf(MxSurface2, Color(0xFF1A2234), MxSurface1)
+            )
+        ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (activeUrl != null) {
+            AsyncImage(
+                model = activeUrl,
+                contentDescription = contentDescription,
+                contentScale = contentScale,
+                onError = {
+                    attemptIndex = attemptIndex + 1
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Movie,
+                    contentDescription = contentDescription,
+                    tint = MxAmber.copy(alpha = 0.8f),
+                    modifier = Modifier.size(if (isBackdrop) 42.dp else 30.dp)
+                )
+                if (!isBackdrop && title.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = title.trim().take(24),
+                        color = MxTextMuted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun MediaThumbnail(
     drawableResName: String?,
     imageUrl: String?,
@@ -118,6 +199,7 @@ fun MediaThumbnail(
             else -> 0
         }
     }
+    var imageFailed by remember(imageUrl) { mutableStateOf(false) }
     Box(
         modifier = modifier
             .background(
@@ -136,11 +218,12 @@ fun MediaThumbnail(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            !imageUrl.isNullOrBlank() -> {
+            !imageUrl.isNullOrBlank() && !imageFailed -> {
                 AsyncImage(
                     model = imageUrl,
                     contentDescription = contentDescription,
                     contentScale = ContentScale.Crop,
+                    onError = { imageFailed = true },
                     modifier = Modifier.fillMaxSize()
                 )
             }
