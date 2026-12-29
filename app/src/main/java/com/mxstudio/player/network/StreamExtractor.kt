@@ -94,7 +94,7 @@ object StreamExtractor {
         "pixeldrain.com", "pixeldrain.dev", "pixeldrain.net", "gofile.io",
         "buzzheavier.com", "bzzhr.co", "fuckingfast.co",
         "archive.org", "mediafire.com", "dropbox.com", "dl.dropboxusercontent.com",
-        "workers.dev", "r2.dev", "googleusercontent.com", "b-cdn.net", "bunnycdn",
+        "workers.dev", "r2.dev", "r2.cloudflarestorage.com", "googleusercontent.com", "b-cdn.net", "bunnycdn",
         "ranoz.gg", "akirabox.com", "vikingfile.com", "vik1ngfile.com",
         "qiwi.gg", "send.now", "datanodes.to", "1cloudfile.com"
     )
@@ -115,7 +115,9 @@ object StreamExtractor {
         "mixdrop", "voe.sx", "send.cm", "upstream.to", "upns.pro", "upns.live",
         "rpmvid", "p2pplay", "seekstreaming", "mp4upload",
         "krakenfiles", "downloadshr", "dlshr.php", "downloadkutty", "kuttyload",
-        "moviespage", "dubpage", "dubmv", "downloadpage", "fastbytes", "onestream",
+        "moviespage", "dubpage", "dubmv", "dubshare", "downloadpage", "download.isaidub",
+        "kollyview", "kollydown", "fastbytes", "onestream",
+        "streamcash", "luplaylu", "swissupload", "apexfinancemortgageinsurancewealthcapital",
         "filecrypt", "modijiurl"
     )
 
@@ -189,7 +191,7 @@ object StreamExtractor {
         }
     }
 
-    private data class InterstitialStep(
+    internal data class InterstitialStep(
         val nextUrl: String? = null,
         val postUrl: String? = null,
         val postBody: String? = null,
@@ -223,10 +225,10 @@ object StreamExtractor {
             var deadHost = false
             var deadReason: String? = null
             var retriesLeft = 2
-            val deadline = System.currentTimeMillis() + 16_000L
+            val deadline = System.currentTimeMillis() + 24_000L
 
             var hop = 0
-            while (hop < 11) {
+            while (hop < 14) {
                 hop++
                 if (System.currentTimeMillis() > deadline) break
                 if (!ConnectivityRepository.isPublicHttpUrl(currentUrl)) break
@@ -362,13 +364,22 @@ object StreamExtractor {
                             return@use
                         }
 
-                        if (code in 500..503 && retriesLeft > 0 && (deadline - System.currentTimeMillis()) > 1500L) {
-                            retriesLeft--
-                            visited.remove(visitKey)
-                            pendingPostUrl = prevPostUrl
-                            pendingPostBody = prevPostBody
-                            hop--
-                            return@use
+                        if (code in 500..503) {
+                            val errSample = runCatching { resp.peekBody(4096).string() }.getOrDefault("").lowercase(Locale.US)
+                            if ("downloads unavailable" in errSample || "no downloads available" in errSample || "file not found" in errSample) {
+                                deadHost = true
+                                deadReason = "Host downloads are currently unavailable (HTTP $code)."
+                                hop = 99
+                                return@use
+                            }
+                            if (retriesLeft > 0 && (deadline - System.currentTimeMillis()) > 1500L) {
+                                retriesLeft--
+                                visited.remove(visitKey)
+                                pendingPostUrl = prevPostUrl
+                                pendingPostBody = prevPostBody
+                                hop--
+                                return@use
+                            }
                         }
 
                         if (code == 403 || code == 429 || code == 503) {
@@ -1113,9 +1124,15 @@ object StreamExtractor {
     private fun isDeadHostPageHtml(html: String): Boolean {
         if (html.isBlank() || html.length > 160_000) return false
         val low = html.lowercase(Locale.US)
+        if (("downloads unavailable" in low || "download unavailable" in low || "no downloads available" in low) &&
+            "window.__pcr" !in low && "<video" !in low && "download-button" !in low
+        ) {
+            return true
+        }
         // If page actually contains an embedded video/packed stream/player hook, it's NOT dead
         if (".m3u8" in low || ".mp4" in low || "eval(function(p,a,c,k,e," in low ||
-            "robotlink" in low || "/pass_md5/" in low || "hx-get" in low || ("jwplayer(" in low && "sources" in low)
+            "robotlink" in low || "/pass_md5/" in low || "hx-get" in low || "window.__pcr" in low ||
+            ("jwplayer(" in low && "sources" in low)
         ) {
             return false
         }
@@ -1144,6 +1161,7 @@ object StreamExtractor {
             "link has expired",
             "this link has expired",
             "sorry, this file is not available",
+            "page not working",
             "404 - not found",
             "404 page not found",
             "oops! page not found",
@@ -1259,9 +1277,22 @@ object StreamExtractor {
         return results
     }
 
+    internal fun extractHostSpecificStreamUrl(html: String, baseUrl: String): String? =
+        extractHostSpecificStreamUrl(html, baseUrl, SimpleCookieJar())
+
     private fun extractHostSpecificStreamUrl(html: String, baseUrl: String, jar: SimpleCookieJar): String? {
         val lowBase = baseUrl.lowercase(Locale.US)
         val lowHtml = html.lowercase(Locale.US)
+
+        // 0. StreamCash (window.__PCr = '<base64 json with src m3u8>')
+        if ("streamcash" in lowBase || "window.__pcr" in lowHtml || "__pcr=" in lowHtml) {
+            extractStreamcashUrl(html, baseUrl)?.let { return it }
+        }
+
+        // 0b. Onestream / direct HTML5 <video><source src="..."> (Moviesda fastbytes / isaiDub download.php)
+        if ("onestream" in lowBase || "<video" in lowHtml) {
+            extractOnestreamOrHtml5VideoUrl(html, baseUrl)?.let { return it }
+        }
 
         // 1. Streamtape (robotlink / norobotlink / ideoooolink JS concatenation)
         if ("streamtape" in lowBase || "tapewithadblock" in lowBase || "shavetape" in lowBase || "robotlink" in lowHtml) {
@@ -1304,34 +1335,95 @@ object StreamExtractor {
         return null
     }
 
+    private fun extractStreamcashUrl(html: String, baseUrl: String): String? {
+        val m = Pattern.compile(
+            "window\\.__PCr\\s*=\\s*['\"]([A-Za-z0-9+/=_-]{12,})['\"]",
+            Pattern.CASE_INSENSITIVE
+        ).matcher(html)
+        while (m.find()) {
+            val b64 = m.group(1).orEmpty().trim()
+            val decoded = runCatching {
+                var padded = b64.replace('-', '+').replace('_', '/')
+                while (padded.length % 4 != 0) padded += "="
+                String(Base64.getDecoder().decode(padded), StandardCharsets.UTF_8).trim()
+            }.getOrNull().orEmpty()
+            if (decoded.startsWith("{")) {
+                val found = runCatching {
+                    extractMediaUrlFromJsonNode(JSONObject(decoded), baseUrl)
+                }.getOrNull() ?: extractMediaUrlFromScriptText(decoded, baseUrl)
+                if (!found.isNullOrBlank()) return found
+            }
+        }
+        return null
+    }
+
+    private fun extractOnestreamOrHtml5VideoUrl(html: String, baseUrl: String): String? = runCatching {
+        val doc = Jsoup.parse(html, baseUrl)
+        var bestUrl: String? = null
+        var bestScore = Int.MIN_VALUE
+        for (el in doc.select("video source[src], video[src]")) {
+            val raw = el.absUrl("src").ifBlank { resolveRelativeUrl(baseUrl, el.attr("src")).orEmpty() }
+            if (raw.isBlank()) continue
+            val sanitized = ConnectivityRepository.sanitizeUrl(raw)
+            if (!ConnectivityRepository.isPublicHttpUrl(sanitized) || sanitized == baseUrl) continue
+            val low = sanitized.lowercase(Locale.US)
+            val labelHint = "${el.attr("label")} ${el.attr("size")} ${el.attr("res")} ${el.attr("title")} $low".lowercase(Locale.US)
+            var score = scoreMediaQualityHint(labelHint)
+            if (".m3u8" in low) score += 80
+            if ("fastbytes" in low || "download.isaidub" in low || isDirectMediaExtension(low)) score += 120
+            if (score > bestScore) {
+                bestScore = score
+                bestUrl = sanitized
+            }
+        }
+        bestUrl
+    }.getOrNull()
+
+    private fun scoreMediaQualityHint(text: String): Int {
+        val low = text.lowercase(Locale.US)
+        return when {
+            "1080p" in low || "1920x1080" in low || "fullhd" in low || "full hd" in low || "fhd" in low -> 400
+            "2160p" in low || "4k" in low || "uhd" in low -> 300
+            "720p" in low || "1280x720" in low -> 220
+            "480p" in low -> -350
+            "360p" in low || "240p" in low -> -450
+            "hd" in low -> 100
+            else -> 0
+        }
+    }
+
     private fun extractMediaUrlFromScriptText(scriptText: String, baseUrl: String): String? {
         val unescaped = scriptText.replace("\\/", "/")
+        var bestUrl: String? = null
+        var bestScore = Int.MIN_VALUE
+        fun considerCandidate(cand: String, contextBonus: Int = 0) {
+            if (!ConnectivityRepository.isPublicHttpUrl(cand) || cand == baseUrl) return
+            val lowC = cand.lowercase(Locale.US)
+            if (lowC.endsWith(".vtt") || lowC.endsWith(".srt") || "favicon" in lowC || "preview" in lowC || "thumb" in lowC) return
+            val qScore = scoreMediaQualityHint(lowC) + contextBonus + if (".m3u8" in lowC) 60 else 0
+            if (qScore > bestScore) {
+                bestScore = qScore
+                bestUrl = cand
+            }
+        }
+
         val mJson = Pattern.compile(
             "\"?(?:file|hls|hlsUrl|src|url|source|streamUrl|playlist)\"?\\s*[:=]\\s*[\"']((?:https?:)?//[^\"']+\\.(?:m3u8|mp4|mkv|mpd|webm)(?:\\?[^\"']*)?|/hls/[^\"']+|/[^\"']+\\.m3u8[^\"']*)[\"']",
             Pattern.CASE_INSENSITIVE
         ).matcher(unescaped)
         while (mJson.find()) {
             val abs = resolveRelativeUrl(baseUrl, mJson.group(1).orEmpty())?.let { ConnectivityRepository.sanitizeUrl(it) }
-            if (abs != null && ConnectivityRepository.isPublicHttpUrl(abs) && abs != baseUrl &&
-                !abs.lowercase(Locale.US).endsWith(".vtt") && !abs.lowercase(Locale.US).endsWith(".srt")
-            ) {
-                return abs
-            }
+            if (abs != null) considerCandidate(abs, contextBonus = 150)
         }
         val vm = VIDEO_URL_RE.matcher(unescaped)
         while (vm.find()) {
-            val cand = ConnectivityRepository.sanitizeUrl(vm.group(1).orEmpty())
-            val lowC = cand.lowercase(Locale.US)
-            if (ConnectivityRepository.isPublicHttpUrl(cand) && "favicon" !in lowC && "preview" !in lowC && "thumb" !in lowC) {
-                return cand
-            }
+            considerCandidate(ConnectivityRepository.sanitizeUrl(vm.group(1).orEmpty()), contextBonus = 80)
         }
         val hm = HLS_PATH_URL_RE.matcher(unescaped)
-        if (hm.find()) {
-            val cand = ConnectivityRepository.sanitizeUrl(hm.group(1).orEmpty())
-            if (ConnectivityRepository.isPublicHttpUrl(cand)) return cand
+        while (hm.find()) {
+            considerCandidate(ConnectivityRepository.sanitizeUrl(hm.group(1).orEmpty()), contextBonus = 60)
         }
-        return null
+        return bestUrl
     }
 
     private fun extractStreamtapeUrl(html: String): String? {
@@ -1497,15 +1589,27 @@ object StreamExtractor {
                 }
             }
             is JSONArray -> {
+                var bestUrl: String? = null
+                var bestScore = Int.MIN_VALUE
                 for (i in 0 until node.length()) {
-                    extractMediaUrlFromJsonNode(node.opt(i), baseUrl)?.let { return it }
+                    val item = node.opt(i)
+                    val cand = extractMediaUrlFromJsonNode(item, baseUrl) ?: continue
+                    val labelHint = if (item is JSONObject) {
+                        "${item.optString("label")} ${item.optString("quality")} ${item.optString("res")} $cand"
+                    } else cand
+                    val score = scoreMediaQualityHint(labelHint) + if (".m3u8" in cand.lowercase(Locale.US)) 50 else 0
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestUrl = cand
+                    }
                 }
+                return bestUrl
             }
         }
         return null
     }
 
-    private fun extractNextStep(html: String, baseUrl: String): InterstitialStep {
+    internal fun extractNextStep(html: String, baseUrl: String): InterstitialStep {
         if (html.isEmpty()) return InterstitialStep()
         runCatching {
             val trimmed = html.trimStart()
@@ -1535,15 +1639,26 @@ object StreamExtractor {
                 }
             }
 
+            var bestEmbedded: String? = null
+            var bestEmbeddedScore = Int.MIN_VALUE
             for (media in doc.select("video[src], video source[src], iframe[src], iframe[data-src]")) {
                 val src = media.absUrl("src").ifBlank { media.absUrl("data-src") }
                 if (src.isNotEmpty() && ConnectivityRepository.isPublicHttpUrl(src) && src != baseUrl) {
                     val low = src.lowercase(Locale.US)
                     if (isDirectMediaExtension(low) || "/hls/" in low || KNOWN_DIRECT_HOSTS.any { it in low } || KNOWN_WRAPPER_HOSTS.any { it in low }) {
-                        return InterstitialStep(nextUrl = src.trim().replace(" ", "%20"))
+                        val isVideoEl = media.tagName().equals("video", true) || media.tagName().equals("source", true)
+                        val labelHint = "${media.attr("label")} ${media.attr("size")} ${media.attr("title")} $low"
+                        var sc = scoreMediaQualityHint(labelHint) + (if (isVideoEl) 500 else 100)
+                        if ("streamcash" in low || "fastbytes" in low || "download.isaidub" in low) sc += 140
+                        if ("luplaylu" in low) sc -= 40
+                        if (sc > bestEmbeddedScore) {
+                            bestEmbeddedScore = sc
+                            bestEmbedded = src.trim().replace(" ", "%20")
+                        }
                     }
                 }
             }
+            if (bestEmbedded != null) return InterstitialStep(nextUrl = bestEmbedded)
 
             var bestUrl: String? = null
             var bestScore = 0
@@ -1567,6 +1682,7 @@ object StreamExtractor {
                     "t.me/" in lower || "telegram." in lower || "facebook." in lower || "twitter." in lower ||
                     "x.com/" in lower || "instagram." in lower || "whatsapp." in lower ||
                     "adsterra" in lower || "popads" in lower || "propellerads" in lower || "onclickalgo" in lower ||
+                    "choto.click" in lower || "tartoto" in lower ||
                     "doubleclick" in lower || "googlesyndication" in lower || "exoclick" in lower || "shorte.st" in lower ||
                     "1tamilmv." in lower || "1tamilblasters." in lower || "tamilblasters." in lower ||
                     "report" in txt || "dmca" in txt || "chrome" in txt || "extension" in txt ||
@@ -1579,32 +1695,40 @@ object StreamExtractor {
                 if (GDRIVE_RE.matcher(abs).find()) score += 850
                 if (PIXELDRAIN_RE.matcher(abs).find()) score += 820
                 if (GOFILE_RE.matcher(abs).find()) score += 800
-                if ("workers.dev" in lower || "r2.dev" in lower || "googleusercontent.com" in lower || "b-cdn.net" in lower || ("download" in lower && "mediafire.com" in lower)) score += 780
+                if ("workers.dev" in lower || "r2.dev" in lower || "r2.cloudflarestorage" in lower ||
+                    "googleusercontent.com" in lower || "b-cdn.net" in lower ||
+                    ("download" in lower && "mediafire.com" in lower)
+                ) score += 780
                 if (KNOWN_DIRECT_HOSTS.any { it in lower }) score += 700
                 if (KNOWN_WRAPPER_HOSTS.any { it in lower }) score += 520
-                if ("downloadbutton" in cls || "download-btn" in cls || "download-button" in cls || "dwnlink" in cls || cls.trim() == "dl") score += 480
+                if ("downloadbutton" in cls || "download-btn" in cls || "download-button" in cls ||
+                    "dwnlink" in cls || "player-0" in cls || cls.trim() == "dl"
+                ) score += 480
                 if (txt.contains("get link") || txt.contains("continue") || txt.contains("direct download") ||
                     txt.contains("direct link") || txt.contains("instant download") || txt.contains("instant dl") ||
                     txt.contains("fast cloud") || txt.contains("resume download") || txt.contains("cloud download") ||
                     txt.contains("download now") || txt.contains("download file") || txt.contains("download server") ||
                     txt.contains("generate") || txt.contains("drivebot") || txt.contains("fsl") || txt.contains("10gbps") ||
                     txt.contains("zipdisk") || txt.contains("server 1") || txt.contains("server 2") ||
-                    txt.contains("fast server") || txt.contains("watch online") ||
+                    txt.contains("fast server") || txt.contains("watch online") || txt.contains("player") ||
                     txt.contains("click here") || txt == "download" || txt.startsWith("download ") ||
-                    "/download/" in lower || "/downloads/" in lower || "/file/" in lower ||
+                    "/download/" in lower || "/downloads/" in lower || "/download-now/" in lower ||
+                    "/download-page/" in lower || "/open/file/" in lower || "/stream/page/" in lower ||
+                    "/stream/video/" in lower || "/file/" in lower || "/dload/" in lower ||
                     (("moviesda" in baseUrl.lowercase(Locale.US) || "isaidub" in baseUrl.lowercase(Locale.US) || "kuttymovies" in baseUrl.lowercase(Locale.US) ||
                         "dubpage" in baseUrl.lowercase(Locale.US) || "dubmv" in baseUrl.lowercase(Locale.US) ||
+                        "kollyview" in baseUrl.lowercase(Locale.US) || "kollydown" in baseUrl.lowercase(Locale.US) ||
                         "moviespage" in baseUrl.lowercase(Locale.US) || "downloadkutty" in baseUrl.lowercase(Locale.US)) &&
                         (txt.contains("1080p") || txt.contains("full hd") || txt.contains("fhd") || txt.contains("720p") || txt.contains("480p") || txt.contains("hd") || txt.contains("mp4") || txt.contains("original")))
                 ) score += 440
                 if (score >= 420) {
                     val qualityText = "$txt $lower"
                     when {
-                        "1080p" in qualityText || "1920x1080" in qualityText || "full hd" in qualityText || "fullhd" in qualityText || "fhd" in qualityText -> score += 220
-                        "2160p" in qualityText || "4k" in qualityText || "uhd" in qualityText -> score += 180
-                        "720p" in qualityText || "1280x720" in qualityText -> score += 80
-                        "480p" in qualityText -> score -= 60
-                        "360p" in qualityText -> score -= 120
+                        "1080p" in qualityText || "1920x1080" in qualityText || "full hd" in qualityText || "fullhd" in qualityText || "fhd" in qualityText -> score += 400
+                        "2160p" in qualityText || "4k" in qualityText || "uhd" in qualityText -> score += 260
+                        "720p" in qualityText || "1280x720" in qualityText -> score += 200
+                        "480p" in qualityText -> score -= 350
+                        "360p" in qualityText || "240p" in qualityText -> score -= 450
                     }
                 }
                 if (score >= 420 && score > bestScore) {
@@ -1766,10 +1890,12 @@ object StreamExtractor {
                     val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
                     val disp = resp.header("Content-Disposition").orEmpty()
                     val cl = resp.header("Content-Length")?.trim()?.toLongOrNull() ?: -1L
-                    val sample = if (resp.isSuccessful) {
-                        runCatching { resp.peekBody(64_000).string() }.getOrDefault("")
+                    val sample = if (resp.isSuccessful || code == 503) {
+                        runCatching { resp.peekBody(131_072).string() }.getOrDefault("")
                     } else ""
-                    if (code == 404 || code == 410 || code == 451) {
+                    if (code == 404 || code == 410 || code == 451 ||
+                        (code == 503 && ("downloads unavailable" in sample.lowercase(Locale.US) || "no downloads available" in sample.lowercase(Locale.US)))
+                    ) {
                         return@use Triple(code, "dead", "")
                     }
                     val lowSample = sample.trimStart().lowercase(Locale.US)
@@ -1826,7 +1952,9 @@ object StreamExtractor {
                     return@withContext LinkPrecheckResult(isDead = true, reason = "Deleted/expired page")
                 }
                 extractHostSpecificStreamUrl(body, current, jar)?.let { extracted ->
-                    if (ConnectivityRepository.isPublicHttpUrl(extracted) && isDirectMediaExtension(extracted)) {
+                    if (ConnectivityRepository.isPublicHttpUrl(extracted) &&
+                        (isDirectMediaExtension(extracted) || "/hls/" in extracted.lowercase(Locale.US))
+                    ) {
                         return@withContext LinkPrecheckResult(
                             isVerifiedAlive = true,
                             directMediaUrl = ConnectivityRepository.sanitizeUrl(extracted),
@@ -1843,6 +1971,24 @@ object StreamExtractor {
     }
 
     fun unwrapRedirectUrlParams(rawUrl: String): String? {
+        val lowRaw = rawUrl.lowercase(Locale.US)
+        val pathLow = runCatching { URI.create(rawUrl.trim().replace(" ", "%20")).rawPath.orEmpty().lowercase(Locale.US) }.getOrDefault(lowRaw)
+        val isSignedGateway = "download.isaidub" in lowRaw ||
+            "isaidub" in lowRaw ||
+            "fastbytes" in lowRaw ||
+            "kollyview" in lowRaw ||
+            "kollydown" in lowRaw ||
+            "dubpage" in lowRaw ||
+            "dubmv" in lowRaw ||
+            "downloadkutty" in lowRaw ||
+            "kuttyload" in lowRaw ||
+            "swissupload" in lowRaw ||
+            "apexfinancemortgageinsurancewealthcapital" in lowRaw ||
+            "download.php" in pathLow ||
+            "open.php" in pathLow ||
+            "dlshr.php" in pathLow ||
+            "dl.php" in pathLow
+        if (isSignedGateway) return null
         fun tryExtractUrl(candidate: String): String? {
             var v = candidate.trim()
             repeat(2) {

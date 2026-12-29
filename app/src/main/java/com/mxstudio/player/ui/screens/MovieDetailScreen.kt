@@ -910,7 +910,7 @@ fun MovieDetailScreen(
                     }
                     Spacer(Modifier.height(6.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(listOf("All", "4K", "1080p", "720p")) { q ->
+                        items(listOf("All", "1080p", "720p", "4K")) { q ->
                             FilterChip(
                                 selected = qualityFilter == q,
                                 onClick = { qualityFilter = q },

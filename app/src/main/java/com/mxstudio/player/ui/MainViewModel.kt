@@ -2278,6 +2278,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    private fun isSub720pCandidate(stream: MovieStreamOption): Boolean {
+        if (MoviesRepository.isSub720pQualityLabel(stream.qualityLabel)) return true
+        val meta = "${stream.title} ${stream.attachmentTag.orEmpty()} ${stream.filename.orEmpty()}"
+        return MoviesRepository.hasSub720pMarker(meta)
+    }
+
+    private fun playbackPriorityScore(stream: MovieStreamOption): Int {
+        val q = stream.qualityLabel.uppercase(Locale.US).trim()
+        val qualityPts = when {
+            q in setOf("1080P", "FHD", "FULL HD", "FULLHD", "1920X1080") -> 4000
+            q in setOf("4K", "2160P", "UHD") -> 3200
+            q in setOf("720P", "1280X720") -> 2500
+            isSub720pCandidate(stream) -> 200
+            q == "HD" -> 1600
+            else -> 1400
+        }
+        val directPts = if (!stream.directUrl.isNullOrBlank() && !stream.needsResolve) 300 else 0
+        val providerLow = "${stream.providerName} ${stream.pendingResolveUrl.orEmpty()} ${stream.directUrl.orEmpty()}".lowercase(Locale.US)
+        val fastHostPts = if ("streamcash" in providerLow || "onestream" in providerLow ||
+            "fastbytes" in providerLow || "pixeldrain" in providerLow || "gofile" in providerLow ||
+            "download.isaidub" in providerLow
+        ) 120 else 0
+        val audioPts = if ("tamil" in stream.audioLabel.lowercase(Locale.US)) 50 else 0
+        return qualityPts + directPts + fastHostPts + audioPts
+    }
+
     fun playMovieStream(
         movie: MovieCatalogItem,
         stream: MovieStreamOption,
@@ -2300,10 +2326,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val orderedToTry = buildList {
                 add(stream)
-                for (cand in allCandidates) {
-                    if (cand.id != stream.id && cand.id !in failedPlayerCandidateIds && !isTorrentStream(cand)) {
-                        add(cand)
-                    }
+                val remaining = allCandidates.filter { cand ->
+                    cand.id != stream.id && cand.id !in failedPlayerCandidateIds && !isTorrentStream(cand)
+                }
+                val hdOnly = remaining.filter { !isSub720pCandidate(it) }
+                val fallbackPool = if (hdOnly.isNotEmpty() || !isSub720pCandidate(stream)) hdOnly else remaining
+                for (cand in fallbackPool.sortedByDescending { playbackPriorityScore(it) }) {
+                    add(cand)
                     if (size >= 12) break
                 }
             }
@@ -2439,9 +2468,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cur = req.candidateStreams.getOrNull(req.activeCandidateIndex)
         if (cur != null) failedPlayerCandidateIds.add(cur.id)
         if (failedPlayerCandidateIds.size >= 10) return
-        val next = req.candidateStreams.firstOrNull { cand ->
+        val remaining = req.candidateStreams.filter { cand ->
             cand.id !in failedPlayerCandidateIds && !isTorrentStream(cand)
-        } ?: return
+        }
+        val hdPool = remaining.filter { !isSub720pCandidate(it) }
+        val pool = if (hdPool.isNotEmpty()) hdPool else remaining
+        val next = pool.maxByOrNull { playbackPriorityScore(it) } ?: return
         val epCode = req.item.id.substringAfter("-ep-", "").takeIf { it.isNotBlank() }
         val titleOverride = if (epCode != null) req.item.title else null
         playMovieStream(
