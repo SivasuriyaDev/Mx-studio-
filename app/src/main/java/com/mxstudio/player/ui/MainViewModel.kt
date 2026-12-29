@@ -53,6 +53,7 @@ import com.mxstudio.player.model.SubtitleTrack
 import com.mxstudio.player.model.TestSignalType
 import com.mxstudio.player.model.TranslationStrings
 import com.mxstudio.player.model.Translations
+import com.mxstudio.player.model.VideoPictureSettings
 import com.mxstudio.player.model.WebsiteHealthRecord
 import com.mxstudio.player.network.ConnectivityRepository
 import com.mxstudio.player.network.DatabaseQueryResult
@@ -491,6 +492,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             shuffleEnabled = st.shuffleEnabled,
             repeatMode = st.repeatMode
         )
+        playerController.updateVideoPictureSettings(st.settings.videoPictureSettings, allowReconfigure = false)
         playerController.loadMedia(
             item = req.item,
             decoder = st.settings.defaultDecoder,
@@ -2497,6 +2499,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updatePersisted { st ->
             st.copy(settings = st.settings.copy(lastBrightness = clamped))
         }
+    }
+
+    fun updateVideoPictureSettings(next: VideoPictureSettings) {
+        updatePersisted { st ->
+            st.copy(settings = st.settings.copy(videoPictureSettings = next))
+        }
+        playerController.updateVideoPictureSettings(next, allowReconfigure = true)
+    }
+
+    fun setAutoEnhanceLowRes(enabled: Boolean) {
+        updateSettings { it.copy(autoEnhanceLowRes = enabled) }
     }
 
     fun setAppLanguage(lang: AppLanguage) {

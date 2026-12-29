@@ -545,7 +545,11 @@ private fun MxStudioRoot(
                 onOpenTorrentExternally = viewModel::openActiveTorrentExternally,
                 onRetryTorrent = viewModel::retryActiveTorrent,
                 subtitlesEnabled = uiState.persisted.settings.subtitlesEnabled,
-                onToggleSubtitles = viewModel::setSubtitlesEnabled
+                onToggleSubtitles = viewModel::setSubtitlesEnabled,
+                initialPictureSettings = uiState.persisted.settings.videoPictureSettings,
+                autoEnhanceLowRes = uiState.persisted.settings.autoEnhanceLowRes,
+                onUpdatePictureSettings = viewModel::updateVideoPictureSettings,
+                onToggleAutoEnhanceLowRes = viewModel::setAutoEnhanceLowRes
             )
         }
 

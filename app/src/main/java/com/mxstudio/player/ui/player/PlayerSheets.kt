@@ -19,13 +19,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
@@ -69,9 +72,11 @@ import com.mxstudio.player.model.MediaPlaylist
 import com.mxstudio.player.model.MovieStreamOption
 import com.mxstudio.player.model.SubtitleTrack
 import com.mxstudio.player.model.VideoColorProfile
+import com.mxstudio.player.model.VideoEnhancePreset
 import com.mxstudio.player.model.VideoPictureSettings
 import com.mxstudio.player.player.EmbeddedAudioTrackInfo
 import com.mxstudio.player.player.PlayerPlaybackSnapshot
+import com.mxstudio.player.player.VideoEnhanceMath
 import com.mxstudio.player.ui.theme.JetBrainsMonoFamily
 import com.mxstudio.player.ui.theme.MxAmber
 import com.mxstudio.player.ui.theme.MxAmberLight
@@ -417,7 +422,7 @@ internal fun MoreToolsSheet(
             MoreToolTile("Speed: $speedLabel", Icons.Default.Speed, speedLabel != "1x", onOpenSpeed, Modifier.weight(1f).testTag("player_speed_tile"))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            MoreToolTile("Color & Picture", Icons.Default.Palette, pictureModified, onOpenPicture, Modifier.weight(1f).testTag("player_picture_btn"))
+            MoreToolTile("HD Enhance & Color", Icons.Default.AutoAwesome, pictureModified, onOpenPicture, Modifier.weight(1f).testTag("player_picture_btn"))
             MoreToolTile("Bookmarks", Icons.Default.Bookmark, hasBookmarks, onOpenBookmarks, Modifier.weight(1f).testTag("player_bookmarks_btn"))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -861,20 +866,266 @@ internal fun QueueSheet(
 @Composable
 internal fun PictureSettingsSheet(
     settings: VideoPictureSettings,
-    onUpdate: (VideoPictureSettings) -> Unit
+    snapshot: PlayerPlaybackSnapshot,
+    autoEnhanceLowRes: Boolean,
+    isZoomFitted: Boolean,
+    onUpdate: (VideoPictureSettings) -> Unit,
+    onToggleAutoEnhance: (Boolean) -> Unit,
+    onToggleFillScreen: () -> Unit
 ) {
-    Column(modifier = Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val srcW = snapshot.videoWidth
+    val srcH = snapshot.videoHeight
+    val resolutionBadge = remember(srcW, srcH, settings.upscale1080p, snapshot.glVideoEnhanceActive) {
+        if (srcW > 0 && srcH > 0) {
+            val (outW, outH) = VideoEnhanceMath.computeOutputDimensions(srcW, srcH, settings.upscale1080p)
+            if (settings.upscale1080p && outH > srcH) {
+                "${srcW}x${srcH} -> ${outW}x${outH} GPU HD"
+            } else if (snapshot.glVideoEnhanceActive) {
+                "${srcW}x${srcH} GPU Remaster"
+            } else {
+                "${srcW}x${srcH} Native"
+            }
+        } else if (settings.upscale1080p) {
+            "1080p GPU Upscale Armed"
+        } else {
+            "Native Source"
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .padding(horizontal = 20.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Color Grading & Picture", style = MaterialTheme.typography.titleMedium, color = MxTextPrimary)
-            OutlinedButton(onClick = { onUpdate(VideoPictureSettings()) }) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "HD Video Remaster",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MxTextPrimary
+                )
+                Text(
+                    text = resolutionBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFamily,
+                    color = if (settings.isEnhanced) MxCyan else MxTextSecondary
+                )
+            }
+            OutlinedButton(
+                onClick = { onUpdate(VideoPictureSettings()) },
+                modifier = Modifier.testTag("hd_reset_btn")
+            ) {
                 Text("Reset")
             }
         }
-        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+        if (snapshot.glFallbackTriggered) {
+            Surface(
+                color = MxAmber.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, MxAmber.copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Device GPU rejected real-time shader pipeline for this stream. Playback switched to safe native mode.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MxAmberLight,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+
+        // Preset cards / chips
+        Text(
+            text = "Remaster Presets",
+            style = MaterialTheme.typography.labelMedium,
+            color = MxTextSecondary
+        )
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                VideoEnhancePreset.OFF,
+                VideoEnhancePreset.OLD_MOVIE_HD,
+                VideoEnhancePreset.CINEMA_REMASTER,
+                VideoEnhancePreset.VIVID_RESTORE
+            ).forEach { preset ->
+                val selected = settings.enhancePreset == preset
+                FilterChip(
+                    selected = selected,
+                    onClick = {
+                        onUpdate(
+                            VideoPictureSettings.fromPreset(
+                                preset = preset,
+                                currentProfile = settings.profile,
+                                splitCompare = if (preset == VideoEnhancePreset.OFF) false else settings.splitCompare
+                            )
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (preset == VideoEnhancePreset.OFF) Icons.Default.Palette else Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text(preset.label) },
+                    modifier = Modifier.testTag("hd_preset_${preset.name.lowercase()}")
+                )
+            }
+        }
+        Text(
+            text = settings.enhancePreset.tagline,
+            style = MaterialTheme.typography.labelSmall,
+            color = MxTextMuted
+        )
+
+        // Quick action toggles
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = settings.upscale1080p,
+                onClick = {
+                    val nextUpscale = !settings.upscale1080p
+                    onUpdate(
+                        settings.copy(
+                            upscale1080p = nextUpscale,
+                            enhancePreset = if (settings.enhancePreset == VideoEnhancePreset.OFF && nextUpscale) {
+                                VideoEnhancePreset.CUSTOM
+                            } else {
+                                settings.enhancePreset
+                            }
+                        )
+                    )
+                },
+                leadingIcon = {
+                    Icon(Icons.Default.HighQuality, contentDescription = null, modifier = Modifier.size(16.dp))
+                },
+                label = { Text("1080p Upscale") },
+                modifier = Modifier.testTag("hd_upscale_toggle")
+            )
+            FilterChip(
+                selected = settings.splitCompare,
+                onClick = {
+                    val base = if (!settings.isEnhanced) {
+                        VideoPictureSettings.fromPreset(VideoEnhancePreset.OLD_MOVIE_HD, settings.profile, splitCompare = true)
+                    } else {
+                        settings.copy(splitCompare = !settings.splitCompare)
+                    }
+                    onUpdate(base)
+                },
+                leadingIcon = {
+                    Icon(Icons.Default.Compare, contentDescription = null, modifier = Modifier.size(16.dp))
+                },
+                label = { Text("Before / After") },
+                modifier = Modifier.testTag("hd_split_compare_toggle")
+            )
+            FilterChip(
+                selected = autoEnhanceLowRes,
+                onClick = { onToggleAutoEnhance(!autoEnhanceLowRes) },
+                label = { Text("Auto-HD (<600p)") },
+                modifier = Modifier.testTag("hd_auto_lowres_toggle")
+            )
+            FilterChip(
+                selected = isZoomFitted,
+                onClick = onToggleFillScreen,
+                leadingIcon = {
+                    Icon(Icons.Default.FitScreen, contentDescription = null, modifier = Modifier.size(16.dp))
+                },
+                label = { Text(if (isZoomFitted) "Bars Cropped" else "Fill Screen") },
+                modifier = Modifier.testTag("hd_fill_screen_toggle")
+            )
+        }
+
+        // Fine-tune Sliders (live GPU shader uniforms - zero rebuffer)
+        EnhanceSliderRow(
+            label = "Edge Clarity (CAS)",
+            valueText = "${(settings.sharpness * 100).roundToInt()}%",
+            value = settings.sharpness,
+            range = 0f..1f,
+            testTag = "hd_sharpness_slider",
+            onValueChange = {
+                onUpdate(settings.copy(sharpness = it, enhancePreset = VideoEnhancePreset.CUSTOM))
+            }
+        )
+        EnhanceSliderRow(
+            label = "De-Block & Grain Clean",
+            valueText = "${(settings.denoise * 100).roundToInt()}%",
+            value = settings.denoise,
+            range = 0f..1f,
+            testTag = "hd_denoise_slider",
+            onValueChange = {
+                onUpdate(settings.copy(denoise = it, enhancePreset = VideoEnhancePreset.CUSTOM))
+            }
+        )
+        EnhanceSliderRow(
+            label = "Deep Blacks (De-Haze)",
+            valueText = "${(settings.blackCrush * 100).roundToInt()}%",
+            value = settings.blackCrush,
+            range = 0f..1f,
+            testTag = "hd_black_crush_slider",
+            onValueChange = {
+                onUpdate(settings.copy(blackCrush = it, enhancePreset = VideoEnhancePreset.CUSTOM))
+            }
+        )
+        EnhanceSliderRow(
+            label = "Color Vibrance",
+            valueText = "${(settings.vibrance * 100).roundToInt()}%",
+            value = settings.vibrance,
+            range = 0f..1f,
+            testTag = "hd_vibrance_slider",
+            onValueChange = {
+                onUpdate(settings.copy(vibrance = it, enhancePreset = VideoEnhancePreset.CUSTOM))
+            }
+        )
+        EnhanceSliderRow(
+            label = "Filmic Contrast",
+            valueText = "${(settings.contrast * 100).roundToInt()}%",
+            value = settings.contrast,
+            range = 0.7f..1.45f,
+            testTag = "hd_contrast_slider",
+            onValueChange = {
+                onUpdate(settings.copy(contrast = it, enhancePreset = VideoEnhancePreset.CUSTOM))
+            }
+        )
+        EnhanceSliderRow(
+            label = "Saturation",
+            valueText = "${(settings.saturation * 100).roundToInt()}%",
+            value = settings.saturation,
+            range = 0.5f..1.5f,
+            testTag = "hd_saturation_slider",
+            onValueChange = {
+                onUpdate(settings.copy(saturation = it, enhancePreset = VideoEnhancePreset.CUSTOM))
+            }
+        )
+        EnhanceSliderRow(
+            label = "Master Brightness",
+            valueText = "${(settings.brightness * 100).roundToInt()}%",
+            value = settings.brightness,
+            range = 0.6f..1.35f,
+            testTag = "hd_brightness_slider",
+            onValueChange = {
+                onUpdate(settings.copy(brightness = it))
+            }
+        )
+
+        Text(
+            text = "Color Profile",
+            style = MaterialTheme.typography.labelMedium,
+            color = MxTextSecondary
+        )
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             VideoColorProfile.entries.forEach { profile ->
                 FilterChip(
                     selected = settings.profile == profile,
@@ -883,11 +1134,37 @@ internal fun PictureSettingsSheet(
                 )
             }
         }
-        Text("Software Brightness (${(settings.brightness * 100).roundToInt()}%)", color = MxTextSecondary)
+    }
+}
+
+@Composable
+private fun EnhanceSliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    testTag: String,
+    onValueChange: (Float) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(label, style = MaterialTheme.typography.bodySmall, color = MxTextSecondary)
+            Text(
+                valueText,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = JetBrainsMonoFamily,
+                color = MxCyan
+            )
+        }
         Slider(
-            value = settings.brightness,
-            onValueChange = { onUpdate(settings.copy(brightness = it)) },
-            valueRange = 0.4f..1.3f
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = range,
+            modifier = Modifier.testTag(testTag)
         )
     }
 }

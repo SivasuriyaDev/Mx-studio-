@@ -69,12 +69,115 @@ enum class VideoColorProfile(val label: String) {
 }
 
 @Serializable
+enum class VideoEnhancePreset(val label: String, val tagline: String) {
+    OFF("Original", "Untouched source frame"),
+    OLD_MOVIE_HD("Old Movie HD", "1080p upscale · Deblock · Crisp CAS · Rich blacks"),
+    CINEMA_REMASTER("Cinema HD", "Natural filmic detail & balanced shadows"),
+    VIVID_RESTORE("Vivid 4K Pop", "Maximum edge clarity & vibrant restored color"),
+    CUSTOM("Custom", "Manually tuned remaster parameters")
+}
+
+@Serializable
 data class VideoPictureSettings(
     val profile: VideoColorProfile = VideoColorProfile.STANDARD,
     val brightness: Float = 1.0f,
     val contrast: Float = 1.0f,
-    val saturation: Float = 1.0f
-)
+    val saturation: Float = 1.0f,
+    val enhancePreset: VideoEnhancePreset = VideoEnhancePreset.OFF,
+    val upscale1080p: Boolean = false,
+    val sharpness: Float = 0.0f,
+    val denoise: Float = 0.0f,
+    val blackCrush: Float = 0.0f,
+    val vibrance: Float = 0.0f,
+    val splitCompare: Boolean = false
+) {
+    val isEnhanced: Boolean
+        get() = enhancePreset != VideoEnhancePreset.OFF ||
+            upscale1080p ||
+            sharpness > 0.01f ||
+            denoise > 0.01f ||
+            blackCrush > 0.01f ||
+            vibrance > 0.01f ||
+            kotlin.math.abs(contrast - 1.0f) > 0.02f ||
+            kotlin.math.abs(saturation - 1.0f) > 0.02f ||
+            kotlin.math.abs(brightness - 1.0f) > 0.02f ||
+            profile != VideoColorProfile.STANDARD
+
+    val needsGlPipeline: Boolean
+        get() = enhancePreset != VideoEnhancePreset.OFF ||
+            upscale1080p ||
+            sharpness > 0.01f ||
+            denoise > 0.01f ||
+            blackCrush > 0.01f ||
+            vibrance > 0.01f ||
+            kotlin.math.abs(contrast - 1.0f) > 0.02f ||
+            kotlin.math.abs(saturation - 1.0f) > 0.02f
+
+    companion object {
+        fun fromPreset(
+            preset: VideoEnhancePreset,
+            currentProfile: VideoColorProfile = VideoColorProfile.STANDARD,
+            splitCompare: Boolean = false
+        ): VideoPictureSettings = when (preset) {
+            VideoEnhancePreset.OFF -> VideoPictureSettings(
+                profile = currentProfile,
+                splitCompare = false
+            )
+            VideoEnhancePreset.OLD_MOVIE_HD -> VideoPictureSettings(
+                profile = currentProfile,
+                brightness = 1.02f,
+                contrast = 1.18f,
+                saturation = 1.16f,
+                enhancePreset = VideoEnhancePreset.OLD_MOVIE_HD,
+                upscale1080p = true,
+                sharpness = 0.72f,
+                denoise = 0.58f,
+                blackCrush = 0.45f,
+                vibrance = 0.42f,
+                splitCompare = splitCompare
+            )
+            VideoEnhancePreset.CINEMA_REMASTER -> VideoPictureSettings(
+                profile = currentProfile,
+                brightness = 1.0f,
+                contrast = 1.12f,
+                saturation = 1.08f,
+                enhancePreset = VideoEnhancePreset.CINEMA_REMASTER,
+                upscale1080p = true,
+                sharpness = 0.48f,
+                denoise = 0.35f,
+                blackCrush = 0.30f,
+                vibrance = 0.25f,
+                splitCompare = splitCompare
+            )
+            VideoEnhancePreset.VIVID_RESTORE -> VideoPictureSettings(
+                profile = currentProfile,
+                brightness = 1.04f,
+                contrast = 1.24f,
+                saturation = 1.28f,
+                enhancePreset = VideoEnhancePreset.VIVID_RESTORE,
+                upscale1080p = true,
+                sharpness = 0.85f,
+                denoise = 0.50f,
+                blackCrush = 0.50f,
+                vibrance = 0.60f,
+                splitCompare = splitCompare
+            )
+            VideoEnhancePreset.CUSTOM -> VideoPictureSettings(
+                profile = currentProfile,
+                brightness = 1.02f,
+                contrast = 1.15f,
+                saturation = 1.12f,
+                enhancePreset = VideoEnhancePreset.CUSTOM,
+                upscale1080p = true,
+                sharpness = 0.60f,
+                denoise = 0.45f,
+                blackCrush = 0.35f,
+                vibrance = 0.30f,
+                splitCompare = splitCompare
+            )
+        }
+    }
+}
 
 @Serializable
 data class SubtitleCue(
@@ -117,7 +220,9 @@ data class PlayerSettings(
     val resumePlayback: Boolean = true,
     val subtitlesEnabled: Boolean = true,
     val preferredAudioLanguage: String = "Tamil",
-    val lastBrightness: Float = -1f
+    val lastBrightness: Float = -1f,
+    val autoEnhanceLowRes: Boolean = true,
+    val videoPictureSettings: VideoPictureSettings = VideoPictureSettings()
 )
 
 @Serializable

@@ -33,6 +33,7 @@ import com.mxstudio.player.model.DecoderMode
 import com.mxstudio.player.model.DspEngineState
 import com.mxstudio.player.model.MediaKind
 import com.mxstudio.player.model.RepeatMode
+import com.mxstudio.player.model.VideoPictureSettings
 import com.mxstudio.player.network.ConnectivityRepository
 import com.mxstudio.player.service.NotificationArtworkHelper
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,7 +70,9 @@ data class PlayerPlaybackSnapshot(
     val videoHeight: Int = 0,
     val videoPixelRatio: Float = 1.0f,
     val videoCodecLabel: String = "",
-    val audioCodecLabel: String = ""
+    val audioCodecLabel: String = "",
+    val glVideoEnhanceActive: Boolean = false,
+    val glFallbackTriggered: Boolean = false
 )
 
 @OptIn(UnstableApi::class)
@@ -123,6 +126,10 @@ class MxPlayerController(context: Context) {
     @Volatile var currentIsMuted: Boolean = false
         private set
     @Volatile private var lastDspState: DspEngineState = DspEngineState()
+    @Volatile private var currentPictureSettings: VideoPictureSettings = VideoPictureSettings()
+    private val hdRemasterEffect = HdRemasterGlEffect()
+    @Volatile private var glEffectsSupported: Boolean = true
+    @Volatile private var activeGlEffectsAttached: Boolean = false
 
     private val _snapshot = MutableStateFlow(PlayerPlaybackSnapshot())
     val snapshot: StateFlow<PlayerPlaybackSnapshot> = _snapshot.asStateFlow()
@@ -312,6 +319,23 @@ class MxPlayerController(context: Context) {
             override fun onPlayerError(error: PlaybackException) {
                 val activeItem = lastLoadedItem
                 val curPos = player.currentPosition.coerceAtLeast(0L)
+                val isVideoEffectErr = error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED
+                if (activeItem != null && activeGlEffectsAttached && (isVideoEffectErr || curPos < 2500L)) {
+                    glEffectsSupported = false
+                    activeGlEffectsAttached = false
+                    runCatching { player.stop(); player.setVideoEffects(emptyList()) }
+                    _snapshot.update { it.copy(glVideoEnhanceActive = false, glFallbackTriggered = true) }
+                    loadMediaInternal(
+                        item = activeItem,
+                        decoder = currentDecoder,
+                        bufferProfile = currentBuffer,
+                        resumeSec = (curPos / 1000.0).coerceAtLeast(lastLoadedResumeSec),
+                        onEnded = onEndedCallback ?: {},
+                        isHeaderRetry = true
+                    )
+                    return
+                }
                 val hasCustomHeaders = activeItem != null && (
                     !activeItem.streamOrigin.isNullOrBlank() ||
                         !activeItem.streamReferer.isNullOrBlank()
@@ -392,7 +416,8 @@ class MxPlayerController(context: Context) {
         bufferProfile: BufferProfile,
         resumeSec: Double,
         onEnded: () -> Unit,
-        isHeaderRetry: Boolean
+        isHeaderRetry: Boolean,
+        autoPlayOverride: Boolean = true
     ) {
         if (!isHeaderRetry) {
             lastLoadedItem = item
@@ -507,6 +532,22 @@ class MxPlayerController(context: Context) {
         val mediaSource = sourceFactory.createMediaSource(mediaItem)
         val startMs = if (!item.isLiveStream && resumeSec > 0.5) (resumeSec * 1000.0).toLong() else 0L
 
+        val shouldAttachGl = item.kind == MediaKind.VIDEO &&
+            !isDemoMode &&
+            glEffectsSupported &&
+            currentPictureSettings.needsGlPipeline
+        hdRemasterEffect.updateSettings(currentPictureSettings)
+        val glAppliedOk = runCatching {
+            player.stop()
+            player.setVideoEffects(if (shouldAttachGl) listOf(hdRemasterEffect) else emptyList())
+            shouldAttachGl
+        }.getOrElse {
+            glEffectsSupported = false
+            runCatching { player.setVideoEffects(emptyList()) }
+            false
+        }
+        activeGlEffectsAttached = glAppliedOk
+
         _snapshot.update {
             it.copy(
                 errorMessage = null,
@@ -514,20 +555,61 @@ class MxPlayerController(context: Context) {
                 embeddedAudioTracks = emptyList(),
                 videoWidth = 0,
                 videoHeight = 0,
-                videoPixelRatio = 1.0f
+                videoPixelRatio = 1.0f,
+                glVideoEnhanceActive = glAppliedOk,
+                glFallbackTriggered = !glEffectsSupported
             )
         }
 
         player.setMediaSource(mediaSource, startMs)
         player.volume = if (currentIsMuted || currentVolumePercent == 0) 0f else 1f
         player.prepare()
-        player.playWhenReady = true
+        player.playWhenReady = autoPlayOverride
         if (player.audioSessionId > 0) {
             dspEngine.attachToSession(player.audioSessionId)
             dspEngine.applyState(lastDspState, readEffectiveVolumePercent())
         }
         syncSnapshot()
         onNotificationStateChanged?.invoke()
+    }
+
+    fun updateVideoPictureSettings(settings: VideoPictureSettings, allowReconfigure: Boolean = true) {
+        val prev = currentPictureSettings
+        currentPictureSettings = settings
+        hdRemasterEffect.updateSettings(settings)
+
+        val p = exoPlayer
+        val activeItem = lastLoadedItem
+        val needsPipelineToggle = prev.needsGlPipeline != settings.needsGlPipeline ||
+            (settings.needsGlPipeline && prev.upscale1080p != settings.upscale1080p)
+
+        if (allowReconfigure &&
+            p != null &&
+            activeItem != null &&
+            activeItem.kind == MediaKind.VIDEO &&
+            !snapshot.value.isDemoVisualMode &&
+            glEffectsSupported &&
+            needsPipelineToggle
+        ) {
+            val curPosMs = p.currentPosition.coerceAtLeast(0L)
+            val wasPlaying = p.playWhenReady
+            loadMediaInternal(
+                item = activeItem,
+                decoder = currentDecoder,
+                bufferProfile = currentBuffer,
+                resumeSec = curPosMs / 1000.0,
+                onEnded = onEndedCallback ?: {},
+                isHeaderRetry = true,
+                autoPlayOverride = wasPlaying
+            )
+        } else {
+            _snapshot.update {
+                it.copy(
+                    glVideoEnhanceActive = activeGlEffectsAttached && settings.needsGlPipeline,
+                    glFallbackTriggered = !glEffectsSupported
+                )
+            }
+        }
     }
 
     fun selectEmbeddedAudioTrack(groupIndex: Int, trackIndex: Int) {

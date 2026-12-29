@@ -82,6 +82,7 @@ dependencies {
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.datasource.okhttp)
+    implementation(libs.androidx.media3.effect)
     implementation(libs.coil.compose)
     implementation(libs.okhttp)
     implementation(libs.jsoup)

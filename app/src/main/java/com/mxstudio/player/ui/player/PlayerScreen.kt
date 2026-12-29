@@ -54,6 +54,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.Close
@@ -147,6 +148,7 @@ import com.mxstudio.player.model.PlayerLaunchRequest
 import com.mxstudio.player.model.RepeatMode
 import com.mxstudio.player.model.SubtitleTrack
 import com.mxstudio.player.model.VideoColorProfile
+import com.mxstudio.player.model.VideoEnhancePreset
 import com.mxstudio.player.model.VideoPictureSettings
 import com.mxstudio.player.player.MxPlayerController
 import com.mxstudio.player.player.PlayerPlaybackSnapshot
@@ -217,7 +219,11 @@ fun PlayerScreen(
     onOpenTorrentExternally: () -> Unit = {},
     onRetryTorrent: () -> Unit = {},
     subtitlesEnabled: Boolean = true,
-    onToggleSubtitles: (Boolean) -> Unit = {}
+    onToggleSubtitles: (Boolean) -> Unit = {},
+    initialPictureSettings: VideoPictureSettings = VideoPictureSettings(),
+    autoEnhanceLowRes: Boolean = true,
+    onUpdatePictureSettings: (VideoPictureSettings) -> Unit = {},
+    onToggleAutoEnhanceLowRes: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val hostView = LocalView.current
@@ -262,8 +268,39 @@ fun PlayerScreen(
     }
     var subtitleOffsetMs by remember { mutableLongStateOf(0L) }
     var subtitleSizeSp by remember { mutableFloatStateOf(18f) }
-    var pictureSettings by remember { mutableStateOf(VideoPictureSettings()) }
+    var pictureSettings by remember { mutableStateOf(initialPictureSettings) }
+    var autoEnhanceHandledForItem by remember(item.id) { mutableStateOf(false) }
     var gestureHudText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(initialPictureSettings) {
+        pictureSettings = initialPictureSettings
+    }
+
+    val applyPictureUpdate: (VideoPictureSettings) -> Unit = { next ->
+        pictureSettings = next
+        onUpdatePictureSettings(next)
+    }
+
+    LaunchedEffect(item.id, snapshot.videoHeight, autoEnhanceLowRes) {
+        if (!isAudio &&
+            !snapshot.isDemoVisualMode &&
+            autoEnhanceLowRes &&
+            !autoEnhanceHandledForItem &&
+            snapshot.videoHeight in 1..600
+        ) {
+            autoEnhanceHandledForItem = true
+            if (pictureSettings.enhancePreset == VideoEnhancePreset.OFF) {
+                val upgraded = VideoPictureSettings.fromPreset(
+                    preset = VideoEnhancePreset.OLD_MOVIE_HD,
+                    currentProfile = pictureSettings.profile,
+                    splitCompare = false
+                )
+                pictureSettings = upgraded
+                onUpdatePictureSettings(upgraded)
+                gestureHudText = "Low-Res ${snapshot.videoHeight}p · HD Remaster ON"
+            }
+        }
+    }
     var activeDragHudMode by remember { mutableStateOf("") }
     var doubleTapSide by remember { mutableIntStateOf(0) }
     var isSpeedBoosted by remember { mutableStateOf(false) }
@@ -587,8 +624,8 @@ fun PlayerScreen(
                         )
                     }
 
-                    // Software color grading / dim overlay for video
-                    if (pictureSettings.profile != VideoColorProfile.STANDARD || pictureSettings.brightness < 0.99f) {
+                    // Software color grading / dim overlay for video when GPU shader pipeline is inactive
+                    if (!snapshot.glVideoEnhanceActive && (pictureSettings.profile != VideoColorProfile.STANDARD || pictureSettings.brightness < 0.99f)) {
                         val tint = when (pictureSettings.profile) {
                             VideoColorProfile.CINEMA -> MxAmber.copy(alpha = 0.08f)
                             VideoColorProfile.NIGHT -> Color(0x26FF9800)
@@ -603,6 +640,45 @@ fun PlayerScreen(
                                 .background(tint)
                                 .background(Color.Black.copy(alpha = dimAlpha))
                         )
+                    }
+
+                    // Before / After split-compare reference labels
+                    if (snapshot.glVideoEnhanceActive && pictureSettings.splitCompare) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .padding(top = 64.dp, start = 24.dp, end = 24.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.65f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = "ORIGINAL",
+                                    color = MxTextSecondary,
+                                    fontSize = 10.sp,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            Surface(
+                                color = MxCyan.copy(alpha = 0.24f),
+                                border = BorderStroke(1.dp, MxCyan.copy(alpha = 0.65f)),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = "HD REMASTER",
+                                    color = MxCyan,
+                                    fontSize = 10.sp,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1195,6 +1271,20 @@ fun PlayerScreen(
                                         modifier = Modifier.testTag("player_dsp_btn")
                                     )
 
+                                    VideoHudPill(
+                                        text = if (pictureSettings.isEnhanced) "HD ON" else "HD Remaster",
+                                        icon = Icons.Default.AutoAwesome,
+                                        iconTint = if (pictureSettings.isEnhanced) MxCyan else Color.White,
+                                        backgroundColor = if (pictureSettings.isEnhanced) MxCyan.copy(alpha = 0.16f) else VideoChipDarkFill,
+                                        borderColor = if (pictureSettings.isEnhanced) MxCyan.copy(alpha = 0.6f) else VideoHudBorder,
+                                        textColor = if (pictureSettings.isEnhanced) MxCyan else Color.White,
+                                        onClick = {
+                                            hudInteractionNonce++
+                                            activeSheet = PlayerSheetType.PICTURE
+                                        },
+                                        modifier = Modifier.testTag("player_hd_enhance_btn")
+                                    )
+
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                         IconButton(
                                             onClick = {
@@ -1328,6 +1418,23 @@ fun PlayerScreen(
                                         abPointA = null
                                         abPointB = null
                                         gestureHudText = "A-B Loop Cleared"
+                                    }
+                                )
+                            }
+                            if (pictureSettings.isEnhanced) {
+                                val hdBadgeText = when {
+                                    pictureSettings.splitCompare -> "SPLIT COMPARE"
+                                    pictureSettings.upscale1080p && snapshot.videoHeight in 1..900 ->
+                                        "${snapshot.videoHeight}p -> 1080p HD"
+                                    else -> pictureSettings.enhancePreset.label.uppercase(Locale.ROOT)
+                                }
+                                VideoHudStatusBadge(
+                                    text = hdBadgeText,
+                                    accentColor = MxCyan,
+                                    icon = Icons.Default.AutoAwesome,
+                                    onClick = {
+                                        hudInteractionNonce++
+                                        activeSheet = PlayerSheetType.PICTURE
                                     }
                                 )
                             }
@@ -1709,7 +1816,39 @@ fun PlayerScreen(
 
                 PlayerSheetType.PICTURE -> PictureSettingsSheet(
                     settings = pictureSettings,
-                    onUpdate = { pictureSettings = it }
+                    snapshot = snapshot,
+                    autoEnhanceLowRes = autoEnhanceLowRes,
+                    isZoomFitted = aspectMode == AspectMode.CROP,
+                    onUpdate = applyPictureUpdate,
+                    onToggleAutoEnhance = { enabled ->
+                        onToggleAutoEnhanceLowRes(enabled)
+                        if (enabled && snapshot.videoHeight in 1..600 && pictureSettings.enhancePreset == VideoEnhancePreset.OFF) {
+                            autoEnhanceHandledForItem = true
+                            applyPictureUpdate(
+                                VideoPictureSettings.fromPreset(
+                                    preset = VideoEnhancePreset.OLD_MOVIE_HD,
+                                    currentProfile = pictureSettings.profile,
+                                    splitCompare = false
+                                )
+                            )
+                            gestureHudText = "Low-Res ${snapshot.videoHeight}p · HD Remaster ON"
+                        }
+                    },
+                    onToggleFillScreen = {
+                        if (aspectMode == AspectMode.CROP) {
+                            aspectMode = AspectMode.FIT
+                            zoomLevel = 1.0f
+                            panX = 0f
+                            panY = 0f
+                            gestureHudText = "Original Aspect (FIT)"
+                        } else {
+                            aspectMode = AspectMode.CROP
+                            zoomLevel = 1.0f
+                            panX = 0f
+                            panY = 0f
+                            gestureHudText = "Zoom to Fill Screen"
+                        }
+                    }
                 )
 
                 PlayerSheetType.SLEEP_TIMER -> SleepTimerSheet(
@@ -1817,7 +1956,7 @@ fun PlayerScreen(
                     isMirrored = isMirrored,
                     abActive = abPointA != null,
                     hasBookmarks = item.bookmarks.isNotEmpty(),
-                    pictureModified = pictureSettings.profile != VideoColorProfile.STANDARD,
+                    pictureModified = pictureSettings.isEnhanced,
                     sleepActive = sleepTimerEndMs > 0L,
                     isAudio = isAudio,
                     backgroundPlayEnabled = backgroundPlayEnabled,
