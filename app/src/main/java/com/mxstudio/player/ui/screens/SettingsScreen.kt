@@ -400,7 +400,7 @@ fun SettingsScreen(
                 icon = { Icon(Icons.Filled.Public, contentDescription = null, tint = MxCyan) },
                 trailing = {
                     IconButton(onClick = { onRefreshMirrors(null) }, enabled = !uiState.mirrorsRefreshing) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Probe mirrors", tint = MxAmber)
+                        Icon(Icons.Filled.Refresh, contentDescription = "Verify mirrors", tint = MxAmber)
                     }
                 }
             ) {
@@ -413,7 +413,11 @@ fun SettingsScreen(
                             .padding(vertical = 6.dp)
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(m.label, color = MxTextPrimary, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "${m.label} · ${if (m.configured) "Manual" else "Default"}",
+                                color = MxTextPrimary,
+                                style = MaterialTheme.typography.titleSmall
+                            )
                             Text(m.origin, color = MxCyan, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         IconButton(onClick = { editMirrorTarget = m }) {

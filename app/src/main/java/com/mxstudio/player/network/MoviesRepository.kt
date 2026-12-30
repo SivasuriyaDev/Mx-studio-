@@ -101,42 +101,7 @@ object MoviesRepository {
 
     private val MAGNET_HASH_RE = Pattern.compile("urn:btih:([A-Fa-f0-9]{40}|[A-Za-z2-7]{32})", Pattern.CASE_INSENSITIVE)
 
-    private const val MIRROR_SEED_VERSION = 3
-
-    private val TAMILMV_TLDS = listOf(
-        "nl", "de", "tf", "re", "wf", "kiwi", "tube", "hair", "pm", "fi", "io",
-        "yt", "fans", "pizza", "vet", "cz", "wtf", "org", "ink", "cfd",
-        "lol", "bz", "gs", "tax", "lat", "pics", "win", "cloud", "vip", "party", "rsvp"
-    )
-    private val TAMILBLASTERS_TLDS = listOf(
-        "store", "shop", "pro", "gripe", "fun", "dad", "makeup", "skin", "boats", "autos",
-        "love", "art", "bond", "cam", "lol", "cfd", "lat", "vip", "party", "rsvp",
-        "wiki", "icu", "xyz", "one", "life", "live", "buzz", "casa", "sbs", "quest",
-        "cyou", "de", "uk", "io", "ws", "re", "wf", "tf"
-    )
-    private val NETMIRROR_CANDIDATES = listOf(
-        "https://net20.cc", "https://net22.cc", "https://net50.cc", "https://net51.cc",
-        "https://netfree2.cc", "https://netfree.cc", "https://netmirror.app",
-        "https://netmirror.gg", "https://netmirror.film", "https://netmirror.movie",
-        "https://netmirror.live", "https://netmirror.tv", "https://netmirror.cc",
-        "https://netmirror.me", "https://netmirror.one", "https://netmirror.org"
-    )
-    private val MOVIESDA_CANDIDATES = listOf(
-        "https://moviesda38.com", "https://moviesda39.com", "https://moviesda40.com",
-        "https://moviesda41.com", "https://moviesda37.com", "https://moviesda15.com",
-        "https://moviesda14.com", "https://moviesda13.com", "https://moviesda12.com",
-        "https://moviesda11.com", "https://moviesda10.com", "https://moviesda.mobi",
-        "https://moviesdaweb.com", "https://moviesda.in"
-    )
-    private val ISAIDUB_CANDIDATES = listOf(
-        "https://isaidubmovies.com", "https://isaidub9.net", "https://isaidub.net",
-        "https://isaidub.com", "https://isaidub7.com", "https://isaidub8.com", "https://isaidub10.com"
-    )
-    private val KUTTYMOVIES_CANDIDATES = listOf(
-        "https://www.kuttymovies.love", "https://www.kuttymovies.com", "https://kuttymovies.cam",
-        "https://www.kuttymovies.net", "https://kuttymovies.mobi", "https://kuttymovies.in",
-        "https://kuttymovies.org"
-    )
+    private const val MIRROR_SEED_VERSION = 4
 
     private val DEFAULT_MIRRORS = linkedMapOf(
         "tamilmv" to "https://www.1tamilmv.nl",
@@ -596,6 +561,12 @@ object MoviesRepository {
     private fun loadMirrors(context: Context) {
         activeMirrors.clear()
         activeMirrors.putAll(DEFAULT_MIRRORS)
+        configuredMirrors.clear()
+        mirrorVia.clear()
+        mirrorVerifiedAt.clear()
+        for (key in DEFAULT_MIRRORS.keys) {
+            mirrorVia[key] = "seed"
+        }
         val cachedRaw = readCache(context, MIRRORS_CACHE)
         val raw = cachedRaw ?: readAssetSeed(context, "active-mirrors.json") ?: return
         var needsUpgradePersist = false
@@ -604,30 +575,35 @@ object MoviesRepository {
             val seedVer = obj.optInt("seedVersion", if (cachedRaw == null) MIRROR_SEED_VERSION else 1)
             val mirrors = obj.optJSONObject("mirrors") ?: obj
             for (key in DEFAULT_MIRRORS.keys) {
+                val defaultOrigin = DEFAULT_MIRRORS[key].orEmpty()
                 val entry = mirrors.opt(key)
                 var origin = ""
                 var via = "seed"
                 var verified = 0L
                 if (entry is JSONObject) {
                     origin = entry.optString("origin", "")
-                    via = entry.optString("via", "probe")
+                    via = entry.optString("via", "seed")
                     verified = entry.optLong("verifiedAt", 0L)
                 } else if (entry is String) {
                     origin = entry
                     via = "manual"
                 }
                 val isManual = via.equals("manual", true)
-                if (!isManual && seedVer < MIRROR_SEED_VERSION) {
-                    // Upgrade stale non-manual cached mirrors to refreshed defaults
-                    activeMirrors[key] = DEFAULT_MIRRORS[key].orEmpty()
-                    mirrorVia[key] = "seed"
-                    mirrorVerifiedAt.remove(key)
-                    needsUpgradePersist = true
-                } else if (origin.startsWith("https://")) {
-                    activeMirrors[key] = origin.trimEnd('/')
-                    mirrorVia[key] = via
+                if (isManual && origin.trim().startsWith("https://")) {
+                    activeMirrors[key] = origin.trim().trimEnd('/')
+                    mirrorVia[key] = "manual"
+                    configuredMirrors.add(key)
                     if (verified > 0) mirrorVerifiedAt[key] = verified
-                    if (isManual) configuredMirrors.add(key)
+                } else {
+                    // Keep non-manual mirrors strictly locked to defaults (never auto-switched)
+                    activeMirrors[key] = defaultOrigin
+                    mirrorVia[key] = "seed"
+                    if (verified > 0 && origin.trimEnd('/') == defaultOrigin) {
+                        mirrorVerifiedAt[key] = verified
+                    }
+                    if (cachedRaw != null && (seedVer < MIRROR_SEED_VERSION || origin.trimEnd('/') != defaultOrigin || !via.equals("seed", true))) {
+                        needsUpgradePersist = true
+                    }
                 }
             }
         }
@@ -2279,29 +2255,14 @@ object MoviesRepository {
         else -> 0
     }
 
-    private fun candidateOriginsFor(source: String): List<String> {
-        val list = mutableListOf<String>()
-        activeMirrors[source]?.takeIf { it.startsWith("http") }?.let { list.add(it.trimEnd('/')) }
-        when (source) {
-            "tamilmv" -> {
-                TAMILMV_TLDS.forEach { list.add("https://www.1tamilmv.$it") }
-                TAMILMV_TLDS.take(12).forEach { list.add("https://1tamilmv.$it") }
-            }
-            "tamilblasters" -> {
-                list.add("https://www.tamilblasters.store")
-                list.add("https://www.1tamilblasters.shop")
-                list.add("https://www.1tamilblasters.pro")
-                TAMILBLASTERS_TLDS.forEach { list.add("https://www.1tamilblasters.$it") }
-                TAMILBLASTERS_TLDS.take(10).forEach { list.add("https://www.tamilblasters.$it") }
-            }
-            "netmirror" -> list.addAll(NETMIRROR_CANDIDATES)
-            "moviesda" -> list.addAll(MOVIESDA_CANDIDATES)
-            "isaidub" -> list.addAll(ISAIDUB_CANDIDATES)
-            "kuttymovies" -> list.addAll(KUTTYMOVIES_CANDIDATES)
-            else -> DEFAULT_MIRRORS[source]?.let { list.add(it) }
-        }
-        return list.distinct()
-    }
+    private fun lockedOriginFor(source: String): String? =
+        (activeMirrors[source] ?: DEFAULT_MIRRORS[source])
+            ?.trim()
+            ?.trimEnd('/')
+            ?.takeIf { it.startsWith("http") }
+
+    private fun candidateOriginsFor(source: String): List<String> =
+        listOfNotNull(lockedOriginFor(source))
 
     private fun isCloudflareChallengeHtml(html: String?): Boolean {
         if (html.isNullOrBlank()) return false
@@ -2327,33 +2288,14 @@ object MoviesRepository {
         return !isCloudflareChallengeHtml(html)
     }
 
-    private fun extractMovedMirrorOrigin(source: String, html: String): String? {
-        val pattern = when (source) {
-            "tamilmv" -> Pattern.compile("https?://(?:www\\.)?1tamilmv\\.[a-z0-9]{2,10}", Pattern.CASE_INSENSITIVE)
-            "tamilblasters" -> Pattern.compile("https?://(?:www\\.)?(?:1)?tamilblasters\\.[a-z0-9]{2,10}", Pattern.CASE_INSENSITIVE)
-            "netmirror" -> Pattern.compile("https?://(?:www\\.)?(?:netmirror|netfree2?|net20|net22|net50|net51)\\.[a-z0-9]{2,10}", Pattern.CASE_INSENSITIVE)
-            else -> return null
-        }
-        val m = pattern.matcher(html)
-        while (m.find()) {
-            val found = m.group(0)?.trimEnd('/') ?: continue
-            if (ConnectivityRepository.isPublicHttpUrl(found)) return found
-        }
-        return null
-    }
-
     private fun recordWorkingMirror(source: String, origin: String, via: String, context: Context? = null): String {
-        val clean = origin.trimEnd('/')
-        resolvedOriginCache[source] = clean to System.currentTimeMillis()
-        if (activeMirrors[source] != clean) {
-            activeMirrors[source] = clean
-            mirrorVerifiedAt[source] = System.currentTimeMillis()
-            mirrorVia[source] = via
-            context?.let { persistMirrors(it) }
-        } else {
-            mirrorVerifiedAt[source] = System.currentTimeMillis()
+        val locked = lockedOriginFor(source) ?: origin.trimEnd('/')
+        val now = System.currentTimeMillis()
+        resolvedOriginCache[source] = locked to now
+        if (locked == activeMirrors[source]?.trimEnd('/')) {
+            mirrorVerifiedAt[source] = now
         }
-        return clean
+        return locked
     }
 
     private suspend fun resolveWorkingMirrorOrigin(
@@ -2361,67 +2303,16 @@ object MoviesRepository {
         context: Context? = null,
         forceRefresh: Boolean = false
     ): String? {
+        val lockedOrigin = lockedOriginFor(source) ?: return null
         val now = System.currentTimeMillis()
         if (!forceRefresh) {
             resolvedOriginCache[source]?.let { (cached, ts) ->
-                if (now - ts < ORIGIN_CACHE_TTL_MS && cached.startsWith("http")) return cached
+                if (now - ts < ORIGIN_CACHE_TTL_MS && cached == lockedOrigin) return cached
             }
         }
-        val candidates = candidateOriginsFor(source)
-        if (candidates.isEmpty()) return null
-
-        val firstOrigin = candidates.first()
-        val firstHtml = fetchHtmlSmart("$firstOrigin/", "$firstOrigin/", 5200, allowWebView = true)
+        val firstHtml = fetchHtmlSmart("$lockedOrigin/", "$lockedOrigin/", 5200, allowWebView = true)
         if (isDomainWorkingHtml(firstHtml)) {
-            if ("domain moved" in firstHtml!!.lowercase(Locale.US) || "new domain" in firstHtml.lowercase(Locale.US)) {
-                val moved = extractMovedMirrorOrigin(source, firstHtml)
-                if (moved != null && moved != firstOrigin) {
-                    val movedHtml = fetchHtmlSmart("$moved/", "$moved/", 5200, allowWebView = true)
-                    if (isDomainWorkingHtml(movedHtml)) {
-                        return recordWorkingMirror(source, moved, "moved-link", context)
-                    }
-                }
-            }
-            return recordWorkingMirror(source, firstOrigin, "probe", context)
-        }
-
-        val cfCandidates = mutableListOf<String>()
-        for (batch in candidates.drop(1).chunked(6)) {
-            val batchResults = coroutineScope {
-                batch.map { origin ->
-                    async {
-                        var html: String? = null
-                        var maybeCf = false
-                        try {
-                            html = ConnectivityRepository.getText(
-                                "$origin/",
-                                mapOf("Referer" to "$origin/"),
-                                3200
-                            )
-                        } catch (e: java.io.IOException) {
-                            val m = e.message.orEmpty()
-                            maybeCf = m.startsWith("HTTP 403") || m.startsWith("HTTP 429") || m.startsWith("HTTP 503")
-                        } catch (_: Throwable) {
-                        }
-                        if (isCloudflareChallengeHtml(html)) maybeCf = true
-                        Triple(origin, html, maybeCf)
-                    }
-                }.awaitAll()
-            }
-            val winner = batchResults.firstOrNull { isDomainWorkingHtml(it.second) }
-            if (winner != null) {
-                return recordWorkingMirror(source, winner.first, "auto-failover", context)
-            }
-            batchResults.filter { it.third }.forEach { cfCandidates.add(it.first) }
-        }
-
-        val wvTargets = cfCandidates.take(2)
-        for (origin in wvTargets) {
-            if (WebViewStreamResolver.isInCooldown()) break
-            val html = fetchHtmlSmart("$origin/", "$origin/", 8500, allowWebView = true)
-            if (isDomainWorkingHtml(html)) {
-                return recordWorkingMirror(source, origin, "webview-cf", context)
-            }
+            return recordWorkingMirror(source, lockedOrigin, mirrorVia[source] ?: "seed", context)
         }
         return null
     }
@@ -2508,107 +2399,16 @@ object MoviesRepository {
         timeoutMs: Int = 5500,
         allowWebViewOnBackup: Boolean = true
     ): Pair<String, String>? {
-        val rawCandidates = candidateOriginsFor(source).toMutableList()
-        if (rawCandidates.isEmpty()) return null
+        val lockedOrigin = lockedOriginFor(source) ?: return null
         val suffix = if (pathSuffix.startsWith("/")) pathSuffix else "/$pathSuffix"
-
-        val cachedOrigin = resolvedOriginCache[source]?.takeIf { (_, ts) ->
-            System.currentTimeMillis() - ts < ORIGIN_CACHE_TTL_MS
-        }?.first
-
-        // Rank mirrors dynamically using live health score & latency, keeping recently verified mirror on top
-        val candidates = rawCandidates
-            .sortedByDescending { origin ->
-                var s = mirrorHealthScore(origin)
-                if (origin == cachedOrigin) s += 500.0
-                s
-            }
-            .toMutableList()
-
-        // 1. Try top healthy / cached origin first (with WebView CF fallback enabled)
-        val firstOrigin = candidates.first()
-        val firstHtml = fetchHtmlSmart(
-            url = "$firstOrigin$suffix",
-            referer = "$firstOrigin/",
+        val html = fetchHtmlSmart(
+            url = "$lockedOrigin$suffix",
+            referer = "$lockedOrigin/",
             timeoutMs = timeoutMs,
             allowWebView = true
         )
-        if (isDomainWorkingHtml(firstHtml)) {
-            return recordWorkingMirror(source, firstOrigin, "probe", context) to firstHtml!!
-        }
-
-        // 2. Resolve working root origin first if current origin failed, then fetch target suffix on it
-        val resolvedRoot = resolveWorkingMirrorOrigin(source, context, forceRefresh = true)
-        if (resolvedRoot != null && resolvedRoot != firstOrigin) {
-            val rootSuffixHtml = fetchHtmlSmart(
-                url = "$resolvedRoot$suffix",
-                referer = "$resolvedRoot/",
-                timeoutMs = timeoutMs,
-                allowWebView = allowWebViewOnBackup
-            )
-            if (isDomainWorkingHtml(rootSuffixHtml)) {
-                return recordWorkingMirror(source, resolvedRoot, "auto-failover", context) to rootSuffixHtml!!
-            }
-        }
-
-        // 3. Direct parallel suffix probe across healthy backup candidates (skip cooled-down dead origins)
-        val cfCandidates = mutableListOf<String>()
-        val probeTimeout = minOf(timeoutMs, 3800)
-        val healthyBackups = candidates.drop(1).filter { !isMirrorInCooldown(it) }.ifEmpty { candidates.drop(1) }
-        for (batch in healthyBackups.take(12).chunked(4)) {
-            val batchResults = coroutineScope {
-                batch.map { origin ->
-                    async {
-                        val targetUrl = "$origin$suffix"
-                        val t0 = System.currentTimeMillis()
-                        var html: String? = null
-                        var maybeCf = false
-                        var hard404 = false
-                        try {
-                            html = ConnectivityRepository.getText(
-                                targetUrl,
-                                mapOf("Referer" to "$origin/"),
-                                probeTimeout
-                            )
-                        } catch (e: java.io.IOException) {
-                            val m = e.message.orEmpty()
-                            maybeCf = m.startsWith("HTTP 403") || m.startsWith("HTTP 429") || m.startsWith("HTTP 503")
-                            hard404 = m.startsWith("HTTP 404") || m.startsWith("HTTP 410")
-                        } catch (_: Throwable) {
-                        }
-                        val dt = System.currentTimeMillis() - t0
-                        if (isDomainWorkingHtml(html)) {
-                            recordMirrorOutcome(origin, success = true, latencyMs = dt)
-                            putCachedHtml(targetUrl, html!!)
-                        } else if (!maybeCf && !hard404) {
-                            recordMirrorOutcome(origin, success = false, latencyMs = dt)
-                        }
-                        if (isCloudflareChallengeHtml(html)) maybeCf = true
-                        Triple(origin, html, maybeCf)
-                    }
-                }.awaitAll()
-            }
-            val winner = batchResults.firstOrNull { isDomainWorkingHtml(it.second) }
-            if (winner != null) {
-                return recordWorkingMirror(source, winner.first, "auto-failover", context) to winner.second!!
-            }
-            batchResults.filter { it.third }.forEach { cfCandidates.add(it.first) }
-        }
-
-        // 4. Fallback: try WebView CF challenge bypass on live Cloudflare-gated mirrors
-        if (allowWebViewOnBackup && cfCandidates.isNotEmpty() && !WebViewStreamResolver.isInCooldown()) {
-            val wvTargets = cfCandidates.take(1)
-            for (origin in wvTargets) {
-                val html = fetchHtmlSmart(
-                    url = "$origin$suffix",
-                    referer = "$origin/",
-                    timeoutMs = maxOf(timeoutMs, 8000),
-                    allowWebView = true
-                )
-                if (isDomainWorkingHtml(html)) {
-                    return recordWorkingMirror(source, origin, "webview-cf", context) to html!!
-                }
-            }
+        if (isDomainWorkingHtml(html)) {
+            return recordWorkingMirror(source, lockedOrigin, mirrorVia[source] ?: "seed", context) to html!!
         }
         return null
     }
@@ -5784,11 +5584,11 @@ object MoviesRepository {
         coroutineScope {
             targets.map { src ->
                 async {
-                    val res = fetchWithMirrorFailover(src, "/", context, timeoutMs = 4500, allowWebViewOnBackup = false)
-                    if (res != null) {
-                        activeMirrors[src] = res.first
+                    val locked = lockedOriginFor(src) ?: return@async
+                    val html = fetchHtmlSmart("$locked/", "$locked/", timeoutMs = 4500, allowWebView = false)
+                    if (isDomainWorkingHtml(html)) {
                         mirrorVerifiedAt[src] = System.currentTimeMillis()
-                        mirrorVia[src] = "probe"
+                        resolvedOriginCache[src] = locked to System.currentTimeMillis()
                     }
                 }
             }.awaitAll()
@@ -5805,14 +5605,23 @@ object MoviesRepository {
             activeMirrors[source] = DEFAULT_MIRRORS[source].orEmpty()
             mirrorVia[source] = "seed"
             mirrorVerifiedAt.remove(source)
-        } else if (origin.trim().startsWith("https://")) {
-            val clean = origin.trim().trimEnd('/')
-            activeMirrors[source] = clean
-            resolvedOriginCache[source] = clean to System.currentTimeMillis()
-            configuredMirrors.add(source)
-            mirrorVia[source] = "manual"
-            mirrorVerifiedAt[source] = System.currentTimeMillis()
+        } else {
+            val trimmed = origin.trim().trimEnd('/')
+            val normalized = when {
+                trimmed.startsWith("https://", ignoreCase = true) -> "https://" + trimmed.substring(8)
+                trimmed.startsWith("http://", ignoreCase = true) -> "https://" + trimmed.substring(7)
+                "://" !in trimmed && "." in trimmed -> "https://$trimmed"
+                else -> ""
+            }
+            if (normalized.startsWith("https://")) {
+                activeMirrors[source] = normalized
+                resolvedOriginCache[source] = normalized to System.currentTimeMillis()
+                configuredMirrors.add(source)
+                mirrorVia[source] = "manual"
+                mirrorVerifiedAt[source] = System.currentTimeMillis()
+            }
         }
+        discoveredTopicCache.keys.removeIf { it.startsWith("$source::") }
         persistMirrors(context)
         return getMirrorsStatus(context)
     }

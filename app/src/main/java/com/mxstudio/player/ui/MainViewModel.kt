@@ -2577,7 +2577,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(mirrorsRefreshing = true) }
             val list = MoviesRepository.refreshAllMirrors(appContext, onlySource)
             _uiState.update { it.copy(mirrorsStatus = list, mirrorsRefreshing = false) }
-            showToast("Updated active movie mirrors")
+            showToast("Verified active movie mirrors")
         }
     }
 
