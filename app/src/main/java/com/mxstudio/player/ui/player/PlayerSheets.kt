@@ -879,9 +879,9 @@ internal fun PictureSettingsSheet(
         if (srcW > 0 && srcH > 0) {
             val (outW, outH) = VideoEnhanceMath.computeOutputDimensions(srcW, srcH, settings.upscale1080p)
             if (settings.upscale1080p && outH > srcH) {
-                "${srcW}x${srcH} -> ${outW}x${outH} GPU HD"
+                "${srcW}x${srcH} -> ${outW}x${outH} EASU Super-Res"
             } else if (snapshot.glVideoEnhanceActive) {
-                "${srcW}x${srcH} GPU Remaster"
+                "${srcW}x${srcH} Luma-RCAS Remaster"
             } else {
                 "${srcW}x${srcH} Native"
             }
@@ -1047,7 +1047,7 @@ internal fun PictureSettingsSheet(
 
         // Fine-tune Sliders (live GPU shader uniforms - zero rebuffer)
         EnhanceSliderRow(
-            label = "Edge Clarity (CAS)",
+            label = "Edge Clarity (Luma RCAS)",
             valueText = "${(settings.sharpness * 100).roundToInt()}%",
             value = settings.sharpness,
             range = 0f..1f,
@@ -1067,7 +1067,7 @@ internal fun PictureSettingsSheet(
             }
         )
         EnhanceSliderRow(
-            label = "Deep Blacks (De-Haze)",
+            label = "Shadow Dehaze",
             valueText = "${(settings.blackCrush * 100).roundToInt()}%",
             value = settings.blackCrush,
             range = 0f..1f,

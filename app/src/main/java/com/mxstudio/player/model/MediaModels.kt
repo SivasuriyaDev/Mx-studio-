@@ -71,10 +71,10 @@ enum class VideoColorProfile(val label: String) {
 @Serializable
 enum class VideoEnhancePreset(val label: String, val tagline: String) {
     OFF("Original", "Untouched source frame"),
-    OLD_MOVIE_HD("Old Movie HD", "1080p upscale · Deblock · Crisp CAS · Rich blacks"),
-    CINEMA_REMASTER("Cinema HD", "Natural filmic detail & balanced shadows"),
-    VIVID_RESTORE("Vivid 4K Pop", "Maximum edge clarity & vibrant restored color"),
-    CUSTOM("Custom", "Manually tuned remaster parameters")
+    OLD_MOVIE_HD("Old Movie HD", "EASU 1080p pixel synthesis · Deblock · Halo-free detail"),
+    CINEMA_REMASTER("Cinema HD", "Natural filmic super-resolution & true skin tones"),
+    VIVID_RESTORE("Vivid 4K Pop", "Crisp 1080p detail & vibrant landscape pop"),
+    CUSTOM("Custom", "Manually tuned super-resolution parameters")
 }
 
 @Serializable
@@ -125,54 +125,54 @@ data class VideoPictureSettings(
             )
             VideoEnhancePreset.OLD_MOVIE_HD -> VideoPictureSettings(
                 profile = currentProfile,
-                brightness = 1.02f,
-                contrast = 1.18f,
-                saturation = 1.16f,
+                brightness = 1.01f,
+                contrast = 1.08f,
+                saturation = 1.05f,
                 enhancePreset = VideoEnhancePreset.OLD_MOVIE_HD,
                 upscale1080p = true,
-                sharpness = 0.72f,
-                denoise = 0.58f,
-                blackCrush = 0.45f,
-                vibrance = 0.42f,
+                sharpness = 0.56f,
+                denoise = 0.55f,
+                blackCrush = 0.22f,
+                vibrance = 0.28f,
                 splitCompare = splitCompare
             )
             VideoEnhancePreset.CINEMA_REMASTER -> VideoPictureSettings(
                 profile = currentProfile,
                 brightness = 1.0f,
-                contrast = 1.12f,
-                saturation = 1.08f,
+                contrast = 1.06f,
+                saturation = 1.03f,
                 enhancePreset = VideoEnhancePreset.CINEMA_REMASTER,
                 upscale1080p = true,
-                sharpness = 0.48f,
+                sharpness = 0.42f,
                 denoise = 0.35f,
-                blackCrush = 0.30f,
-                vibrance = 0.25f,
+                blackCrush = 0.16f,
+                vibrance = 0.18f,
                 splitCompare = splitCompare
             )
             VideoEnhancePreset.VIVID_RESTORE -> VideoPictureSettings(
                 profile = currentProfile,
-                brightness = 1.04f,
-                contrast = 1.24f,
-                saturation = 1.28f,
+                brightness = 1.02f,
+                contrast = 1.13f,
+                saturation = 1.14f,
                 enhancePreset = VideoEnhancePreset.VIVID_RESTORE,
                 upscale1080p = true,
-                sharpness = 0.85f,
+                sharpness = 0.72f,
                 denoise = 0.50f,
-                blackCrush = 0.50f,
-                vibrance = 0.60f,
+                blackCrush = 0.30f,
+                vibrance = 0.42f,
                 splitCompare = splitCompare
             )
             VideoEnhancePreset.CUSTOM -> VideoPictureSettings(
                 profile = currentProfile,
-                brightness = 1.02f,
-                contrast = 1.15f,
-                saturation = 1.12f,
+                brightness = 1.01f,
+                contrast = 1.08f,
+                saturation = 1.05f,
                 enhancePreset = VideoEnhancePreset.CUSTOM,
                 upscale1080p = true,
-                sharpness = 0.60f,
+                sharpness = 0.52f,
                 denoise = 0.45f,
-                blackCrush = 0.35f,
-                vibrance = 0.30f,
+                blackCrush = 0.20f,
+                vibrance = 0.25f,
                 splitCompare = splitCompare
             )
         }

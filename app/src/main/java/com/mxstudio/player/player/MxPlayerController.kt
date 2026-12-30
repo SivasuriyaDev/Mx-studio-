@@ -539,7 +539,7 @@ class MxPlayerController(context: Context) {
         hdRemasterEffect.updateSettings(currentPictureSettings)
         val glAppliedOk = runCatching {
             player.stop()
-            player.setVideoEffects(if (shouldAttachGl) listOf(hdRemasterEffect) else emptyList())
+            player.setVideoEffects(if (shouldAttachGl) hdRemasterEffect.buildEffects() else emptyList())
             shouldAttachGl
         }.getOrElse {
             glEffectsSupported = false
