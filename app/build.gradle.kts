@@ -83,6 +83,7 @@ dependencies {
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.datasource.okhttp)
     implementation(libs.androidx.media3.effect)
+    implementation(libs.jellyfin.media3.ffmpeg.decoder)
     implementation(libs.coil.compose)
     implementation(libs.okhttp)
     implementation(libs.jsoup)

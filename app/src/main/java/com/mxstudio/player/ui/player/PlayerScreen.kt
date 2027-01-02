@@ -900,15 +900,20 @@ fun PlayerScreen(
                                     Button(onClick = { onFallbackYouTubeTrailer(item.id) }) {
                                         Text("In-App Player")
                                     }
-                                } else if (request.candidateStreams.size > 1) {
-                                    Button(onClick = {
-                                        val nextIdx = (request.activeCandidateIndex + 1) % request.candidateStreams.size
-                                        onSwitchMovieSource(nextIdx)
-                                    }) {
-                                        Text("Next Server")
+                                } else {
+                                    if (request.candidateStreams.size > 1) {
+                                        Button(onClick = {
+                                            val nextIdx = (request.activeCandidateIndex + 1) % request.candidateStreams.size
+                                            onSwitchMovieSource(nextIdx)
+                                        }) {
+                                            Text("Next Server")
+                                        }
+                                        OutlinedButton(onClick = { activeSheet = PlayerSheetType.AUDIO_AND_SOURCES }) {
+                                            Text("Servers")
+                                        }
                                     }
-                                    OutlinedButton(onClick = { activeSheet = PlayerSheetType.AUDIO_AND_SOURCES }) {
-                                        Text("Servers")
+                                    OutlinedButton(onClick = onCycleDecoder) {
+                                        Text("Switch Decoder")
                                     }
                                 }
                                 OutlinedButton(onClick = onCloseCompletely) {

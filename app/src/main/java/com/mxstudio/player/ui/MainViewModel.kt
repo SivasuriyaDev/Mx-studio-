@@ -279,6 +279,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         playerController.onToggleShuffleRequested = { toggleShuffle() }
         playerController.onCycleRepeatRequested = { cycleRepeatMode() }
         playerController.onClosePlaybackRequested = { closePlayerCompletely() }
+        playerController.onDecoderFallbackRequested = { fallbackDecoder ->
+            updatePersisted { st ->
+                st.copy(settings = st.settings.copy(defaultDecoder = fallbackDecoder))
+            }
+            showToast("Auto-switched to ${fallbackDecoder.label} decoder")
+        }
     }
 
     private fun ensureMediaSessionConnected() {

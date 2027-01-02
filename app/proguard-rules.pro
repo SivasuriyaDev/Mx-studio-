@@ -20,6 +20,13 @@
 
 # Keep Media3 / ExoPlayer & OkHttp & Jsoup essentials
 -keep class androidx.media3.** { *; }
+-keep class androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer {
+    <init>(...);
+}
+-keep class androidx.media3.decoder.ffmpeg.FfmpegLibrary {
+    native <methods>;
+}
+-keep class androidx.media3.decoder.ffmpeg.FfmpegAudioDecoder { *; }
 -dontwarn androidx.media3.**
 -dontwarn okhttp3.**
 -dontwarn okio.**

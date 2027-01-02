@@ -17,16 +17,22 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.audio.ChannelMixingAudioProcessor
+import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
+import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.mxstudio.player.model.BufferProfile
 import com.mxstudio.player.model.DecoderMode
@@ -87,6 +93,7 @@ class MxPlayerController(context: Context) {
     private var lastLoadedItem: MxMediaItem? = null
     private var lastLoadedResumeSec: Double = 0.0
     private var lastLoadRetriedCleanHeaders: Boolean = false
+    private var lastLoadRetriedDecoderFallback: Boolean = false
 
     @Volatile var onSkipNextRequested: (() -> Unit)? = null
     @Volatile var onSkipPreviousRequested: (() -> Unit)? = null
@@ -96,6 +103,7 @@ class MxPlayerController(context: Context) {
     @Volatile var onClosePlaybackRequested: (() -> Unit)? = null
     @Volatile var onNotificationStateChanged: (() -> Unit)? = null
     @Volatile var onPlayerRecreated: ((ExoPlayer) -> Unit)? = null
+    @Volatile var onDecoderFallbackRequested: ((DecoderMode) -> Unit)? = null
 
     @Volatile var currentTitle: String = "MX Studio"
         private set
@@ -209,7 +217,24 @@ class MxPlayerController(context: Context) {
             DecoderMode.SW -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
         }
 
-        val renderersFactory = DefaultRenderersFactory(appContext)
+        val renderersFactory = object : DefaultRenderersFactory(appContext) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                val channelMixer = ChannelMixingAudioProcessor().apply {
+                    for (ch in 3..8) {
+                        putChannelMixingMatrix(ChannelMixingMatrix.createForConstantPower(ch, 2))
+                    }
+                }
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(channelMixer))
+                    .build()
+            }
+        }
             .setExtensionRendererMode(extMode)
             .setEnableDecoderFallback(true)
 
@@ -360,7 +385,31 @@ class MxPlayerController(context: Context) {
                         return
                     }
                 }
-                val rootCause = generateSequence<Throwable>(error.cause) { it.cause }.take(6).toList()
+                val rootCause = generateSequence<Throwable>(error) { it.cause }.take(8).toList()
+                val isRendererOrCodecErr =
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
+                        rootCause.any {
+                            it is MediaCodecRenderer.DecoderInitializationException ||
+                                it is AudioSink.InitializationException ||
+                                it.message?.contains("NO_UNSUPPORTED_TYPE", ignoreCase = true) == true
+                        }
+                if (activeItem != null && !lastLoadRetriedDecoderFallback && isRendererOrCodecErr && currentDecoder != DecoderMode.HW_PLUS) {
+                    lastLoadRetriedDecoderFallback = true
+                    onDecoderFallbackRequested?.invoke(DecoderMode.HW_PLUS)
+                    loadMediaInternal(
+                        item = activeItem,
+                        decoder = DecoderMode.HW_PLUS,
+                        bufferProfile = currentBuffer,
+                        resumeSec = (curPos / 1000.0).coerceAtLeast(lastLoadedResumeSec),
+                        onEnded = onEndedCallback ?: {},
+                        isHeaderRetry = true
+                    )
+                    return
+                }
                 val httpCodeErr = rootCause.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
                 val httpErr = rootCause.filterIsInstance<HttpDataSource.HttpDataSourceException>().firstOrNull()
                 val parserErr = rootCause.filterIsInstance<ParserException>().firstOrNull()
@@ -374,6 +423,12 @@ class MxPlayerController(context: Context) {
                             in 500..599 -> "Mirror server error (HTTP $code) — try next server"
                             else -> "Mirror returned HTTP $code — try next server"
                         }
+                    }
+                    isRendererOrCodecErr -> {
+                        val fmtMime = (error as? ExoPlaybackException)?.rendererFormat?.sampleMimeType
+                            ?: rootCause.filterIsInstance<MediaCodecRenderer.DecoderInitializationException>().firstOrNull()?.mimeType
+                        val codecHint = fmtMime?.substringAfter('/')?.uppercase()?.let { " ($it)" }.orEmpty()
+                        "Unsupported codec$codecHint on ${currentDecoder.label} decoder — try switching decoder or server"
                     }
                     parserErr != null -> "Mirror returned invalid media or HTML page instead of video"
                     httpErr != null -> "Network or SSL error connecting to stream mirror"
@@ -423,6 +478,7 @@ class MxPlayerController(context: Context) {
             lastLoadedItem = item
             lastLoadedResumeSec = resumeSec
             lastLoadRetriedCleanHeaders = false
+            lastLoadRetriedDecoderFallback = false
         }
         onEndedCallback = onEnded
         val player = ensurePlayer(decoder, bufferProfile)
@@ -617,6 +673,7 @@ class MxPlayerController(context: Context) {
         val group = player.currentTracks.groups.getOrNull(groupIndex) ?: return
         player.trackSelectionParameters = player.trackSelectionParameters
             .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
             .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIndex))
             .build()
     }
